@@ -9,7 +9,7 @@ import {
   smsStudents,
   smsTeacherAssignments
 } from './database/schema'
-import { canUseSms, isSmsAdmin, requireSmsOrganization, type SmsActor } from './context'
+import { hasSmsRole, canUseSms, isSmsAdmin, requireSmsOrganization, type SmsActor } from './context'
 import { assertAcademicYearInContext, assertTermInContext, classInContext } from './academics'
 
 function requireManage(actor: SmsActor, resource: string): number {
@@ -274,7 +274,7 @@ async function enrollmentScopeConditions(actor: SmsActor) {
   const conditions = [eq(smsEnrollments.organizationId, organizationId)]
   if (isSmsAdmin(actor)) return conditions
 
-  if (actor.roleName === 'student') {
+  if (hasSmsRole(actor.roleName, 'student')) {
     const [row] = await db.select({ id: smsStudents.id })
       .from(smsStudents)
       .where(and(
@@ -286,7 +286,7 @@ async function enrollmentScopeConditions(actor: SmsActor) {
     return conditions
   }
 
-  if (actor.roleName === 'guardian') {
+  if (hasSmsRole(actor.roleName, 'guardian')) {
     const rows = await db.select({ studentId: smsStudentGuardians.studentId })
       .from(smsStudentGuardians)
       .innerJoin(smsGuardians, eq(smsGuardians.id, smsStudentGuardians.guardianId))

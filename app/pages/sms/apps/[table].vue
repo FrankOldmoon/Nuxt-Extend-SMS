@@ -1,10 +1,12 @@
 <script setup lang="ts">
-definePageMeta({ middleware: 'auth', layout: 'sms' })
+definePageMeta({ middleware: 'auth', layout: 'sms', key: route => `sms-app-${route.params.table}` })
+
+const { s } = useSmsLocale()
 const route = useRoute()
 const table = computed(() => String(route.params.table ?? ''))
 // Only SMS resources belong in this workbench; access is still checked by the host API.
-const tables = new Set(['students', 'classes', 'enrollments', 'teachers', 'guardians', 'studentGuardians', 'academicYears', 'terms', 'grades', 'subjects'])
-useHead({ title: 'SMS 基础管理' })
+const tables = new Set(['students', 'classes', 'enrollments', 'teachers', 'departmentContacts', 'guardians', 'studentGuardians', 'academicYears', 'terms', 'grades', 'subjects'])
+useHead(() => ({ title: s('SMS 基础管理') }))
 </script>
 
 <template>
@@ -19,7 +21,7 @@ useHead({ title: 'SMS 基础管理' })
   >
     <UAlert
       color="warning"
-      title="找不到此学校管理页面"
+      :title="s('找不到此学校管理页面')"
     />
   </div>
 </template>

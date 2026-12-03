@@ -26,7 +26,12 @@ export const smsModule: ModuleDefinition = {
     'sms.students.update',
     'sms.students.delete',
     'sms.classes.read',
+    'sms.classes.update',
     'sms.teachers.read',
+    'sms.awards.read',
+    'sms.awards.create',
+    'sms.awards.update',
+    'sms.awards.delete',
     'sms.teachers.update',
     'sms.enrollments.read',
     'sms.enrollments.create',
@@ -86,7 +91,7 @@ export const smsModule: ModuleDefinition = {
     'sms.elections.create'
   ],
   navigation: [
-    { id: 'sms', label: 'SMS 工作台', to: '/sms' },
+    { id: 'sms', label: 'SMS Chat', to: '/sms/chat' },
     { id: 'sms-approvals', label: '审批收件箱', to: '/sms/approvals' },
     { id: 'sms-students', label: '学生管理', to: '/sms/students' },
     { id: 'sms-student-movements', label: '学籍异动', to: '/sms/students/movements' },
@@ -126,6 +131,7 @@ export const smsModule: ModuleDefinition = {
     'sms_admission_cycles',
     'sms_admission_applications',
     'sms_admission_events',
+    'sms_schedule_records',
     'sms_timetable_entries',
     'sms_timetable_substitutions',
     'sms_fee_items',
@@ -183,6 +189,8 @@ export const smsModule: ModuleDefinition = {
     'POST /api/modules/sms/applications',
     'POST /api/modules/sms/applications/review',
     'POST /api/modules/sms/applications/convert',
+    'GET /api/modules/sms/schedules',
+    'GET /api/modules/sms/schedules/week',
     'GET /api/modules/sms/timetable',
     'POST /api/modules/sms/timetable',
     'POST /api/modules/sms/timetable/publish',
@@ -246,6 +254,8 @@ export const smsModule: ModuleDefinition = {
     'GET /api/modules/sms/metrics/prometheus'
   ],
   tools: [
+    'sms.awards.register',
+    'sms.awards.search',
     'sms.students.search',
     'sms.students.get',
     'sms.classes.list',
@@ -285,6 +295,7 @@ export const smsModule: ModuleDefinition = {
     'sms.applications.create',
     'sms.applications.review',
     'sms.applications.convert',
+    'sms.schedules.search',
     'sms.timetable.list',
     'sms.timetable.create',
     'sms.timetable.publish',
@@ -331,9 +342,11 @@ export const smsModule: ModuleDefinition = {
   components: [
     'sms.student-table',
     'sms.teacher-table',
+    'sms.class-table',
     'sms.leave-table',
     'sms.attendance-roster',
     'sms.grade-entry-sheet',
+    'sms.schedule-result',
     'sms.timetable-grid'
   ],
   migrations: smsMigrations,

@@ -26,7 +26,7 @@ import {
   smsTeacherAssignments,
   smsTerms
 } from './database/schema'
-import { canUseSms, isSmsAdmin, requireSmsOrganization, type SmsActor } from './context'
+import { hasSmsRole, canUseSms, isSmsAdmin, requireSmsOrganization, type SmsActor } from './context'
 import { getStudent } from './students'
 import { guardianStudentIds, resolveGuardianStudentId } from './guardians'
 import { assertSubjectInContext, assertTermInContext } from './academics'
@@ -193,7 +193,7 @@ export function canGenerateReportCard(actor: SmsActor): boolean {
 }
 
 function isStudentFacing(actor: SmsActor): boolean {
-  return actor.roleName === 'student' || actor.roleName === 'guardian'
+  return hasSmsRole(actor.roleName, 'student') || hasSmsRole(actor.roleName, 'guardian')
 }
 
 /** `null` means whole organization; otherwise the classes the actor can see. */
@@ -201,7 +201,7 @@ export async function scopedExamClassIds(actor: SmsActor): Promise<number[] | nu
   if (isSmsAdmin(actor) || hasPermission(actor, 'sms.scores.all')) return null
   const organizationId = requireSmsOrganization(actor)
 
-  if (actor.roleName === 'student') {
+  if (hasSmsRole(actor.roleName, 'student')) {
     const [row] = await db.select({ classId: smsStudents.classId }).from(smsStudents)
       .where(and(
         eq(smsStudents.organizationId, organizationId),
@@ -212,7 +212,7 @@ export async function scopedExamClassIds(actor: SmsActor): Promise<number[] | nu
     return row?.classId ? [row.classId] : []
   }
 
-  if (actor.roleName === 'guardian') {
+  if (hasSmsRole(actor.roleName, 'guardian')) {
     const studentIds = await guardianStudentIds(actor)
     if (studentIds.length === 0) return []
     const rows = await db.select({ classId: smsStudents.classId }).from(smsStudents)
@@ -969,7 +969,7 @@ export async function listScores(actor: SmsActor, options: ScoreQuery = {}) {
   }
   if (isStudentFacing(actor)) {
     conditions.push(eq(smsExams.status, 'published'))
-    if (actor.roleName === 'student') {
+    if (hasSmsRole(actor.roleName, 'student')) {
       const [row] = await db.select({ id: smsStudents.id }).from(smsStudents)
         .where(and(
           eq(smsStudents.organizationId, organizationId),

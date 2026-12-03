@@ -1,5 +1,11 @@
 <script setup lang="ts">
-definePageMeta({ middleware: 'auth', layout: 'sms' })
+definePageMeta({ middleware: 'auth', layout: 'sms', key: 'sms-finance' })
+
+const { s, dateLocale } = useSmsLocale()
+
+const requestFetch = useRequestFetch()
+const ssrUser = useAuth().user
+const ssrRoute = useRoute()
 
 interface InvoiceRow {
   id: number
@@ -43,22 +49,22 @@ interface ReconciliationRow {
   createdAt: string
 }
 
-const PAYMENT_METHODS = [
-  { label: '现金', value: 'cash' },
-  { label: '转账', value: 'transfer' },
-  { label: '微信', value: 'wechat' },
-  { label: '支付宝', value: 'alipay' },
-  { label: '其他', value: 'other' }
-]
-const METHOD_LABELS = Object.fromEntries(PAYMENT_METHODS.map(item => [item.value, item.label]))
-const INVOICE_STATUS: Record<string, { label: string, color: 'error' | 'warning' | 'success' | 'neutral' }> = {
-  unpaid: { label: '未缴', color: 'error' },
-  partial: { label: '部分缴', color: 'warning' },
-  paid: { label: '已缴清', color: 'success' },
-  void: { label: '已作废', color: 'neutral' }
-}
+const PAYMENT_METHODS = computed(() => ([
+  { label: s('现金'), value: 'cash' },
+  { label: s('转账'), value: 'transfer' },
+  { label: s('微信'), value: 'wechat' },
+  { label: s('支付宝'), value: 'alipay' },
+  { label: s('其他'), value: 'other' }
+]))
+const METHOD_LABELS = computed(() => (Object.fromEntries(PAYMENT_METHODS.value.map(item => [item.value, item.label]))))
+const INVOICE_STATUS = computed<Record<string, { label: string, color: 'primary' | 'neutral' | 'success' | 'warning' | 'error' }>>(() => ({
+  unpaid: { label: s('未缴'), color: 'error' },
+  partial: { label: s('部分缴'), color: 'warning' },
+  paid: { label: s('已缴清'), color: 'success' },
+  void: { label: s('已作废'), color: 'neutral' }
+}))
 
-useHead({ title: 'SMS 财务对账' })
+useHead(() => ({ title: s('SMS 财务对账') }))
 
 const { can } = useSmsPermission()
 const canWrite = computed(() => can('finance', 'update'))
@@ -84,12 +90,8 @@ const reconciliationForm = reactive({
 
 const today = new Date()
 
-function pad(value: number): string {
-  return String(value).padStart(2, '0')
-}
-
-function localDate(date: Date): string {
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+function localDate(date = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date)
 }
 
 function money(value: number): string {
@@ -99,7 +101,7 @@ function money(value: number): string {
 function formatTime(value: string): string {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return value
-  return date.toLocaleString('zh-CN', { hour12: false })
+  return date.toLocaleString(dateLocale.value, { hour12: false, timeZone: 'Asia/Shanghai' })
 }
 
 function errorText(value: unknown): string {
@@ -109,7 +111,7 @@ function errorText(value: unknown): string {
     const direct = (value as { message?: unknown }).message
     if (typeof direct === 'string') return direct
   }
-  return '操作失败，请稍后重试'
+  return s('操作失败，请稍后重试')
 }
 
 function outstanding(row: InvoiceRow): number {
@@ -125,7 +127,7 @@ function openPayment(row: InvoiceRow): void {
 
 async function loadInvoices(): Promise<void> {
   try {
-    invoices.value = await $fetch<InvoiceRow[]>('/api/modules/sms/invoices', {
+    invoices.value = await requestFetch<InvoiceRow[]>('/api/modules/sms/invoices', {
       query: {
         status: invoiceStatus.value || undefined,
         limit: 200
@@ -139,7 +141,7 @@ async function loadInvoices(): Promise<void> {
 
 async function loadPayments(): Promise<void> {
   try {
-    payments.value = await $fetch<PaymentRow[]>('/api/modules/sms/payments', {
+    payments.value = await requestFetch<PaymentRow[]>('/api/modules/sms/payments', {
       query: { limit: 100 }
     })
   } catch (value) {
@@ -150,7 +152,7 @@ async function loadPayments(): Promise<void> {
 
 async function loadReconciliations(): Promise<void> {
   try {
-    reconciliations.value = await $fetch<ReconciliationRow[]>('/api/modules/sms/reconciliations', {
+    reconciliations.value = await requestFetch<ReconciliationRow[]>('/api/modules/sms/reconciliations', {
       query: { limit: 100 }
     })
   } catch (value) {
@@ -172,12 +174,12 @@ async function submitPayment(): Promise<void> {
   if (!selectedInvoice.value) return
   const amount = Number(paymentForm.amount)
   if (!Number.isFinite(amount) || amount <= 0) {
-    error.value = '缴费金额必须大于 0'
+    error.value = s('缴费金额必须大于 0')
     return
   }
   saving.value = true
   try {
-    await $fetch('/api/modules/sms/payments', {
+    await requestFetch('/api/modules/sms/payments', {
       method: 'POST',
       body: {
         invoiceId: selectedInvoice.value.id,
@@ -186,7 +188,7 @@ async function submitPayment(): Promise<void> {
         reference: paymentForm.reference.trim() || undefined
       }
     })
-    message.value = '缴费已登记'
+    message.value = s('缴费已登记')
     invoiceStatus.value = ''
     selectedInvoice.value = null
     await Promise.all([loadInvoices(), loadPayments()])
@@ -201,12 +203,12 @@ async function createReconciliation(): Promise<void> {
   error.value = ''
   message.value = ''
   if (!reconciliationForm.periodStart || !reconciliationForm.periodEnd) {
-    error.value = '请选择对账区间'
+    error.value = s('请选择对账区间')
     return
   }
   saving.value = true
   try {
-    const row = await $fetch<ReconciliationRow>('/api/modules/sms/reconciliations', {
+    const row = await requestFetch<ReconciliationRow>('/api/modules/sms/reconciliations', {
       method: 'POST',
       body: {
         periodStart: reconciliationForm.periodStart,
@@ -215,7 +217,7 @@ async function createReconciliation(): Promise<void> {
         notes: reconciliationForm.notes.trim() || undefined
       }
     })
-    message.value = `已生成对账批次：${row.paymentCount} 笔，合计 ${money(row.totalAmount)}`
+    message.value = s('已生成对账批次：{p0} 笔，合计 {p1}', { p0: row.paymentCount, p1: money(row.totalAmount) })
     reconciliationForm.notes = ''
     await loadReconciliations()
   } catch (value) {
@@ -229,24 +231,44 @@ async function confirmReconciliation(row: ReconciliationRow): Promise<void> {
   error.value = ''
   message.value = ''
   try {
-    await $fetch('/api/modules/sms/reconciliations/confirm', {
+    await requestFetch('/api/modules/sms/reconciliations/confirm', {
       method: 'POST',
       body: { reconciliationId: row.id }
     })
-    message.value = `对账批次 #${row.id} 已确认`
+    message.value = s('对账批次 #{p0} 已确认', { p0: row.id })
     await loadReconciliations()
   } catch (value) {
     error.value = errorText(value)
   }
 }
 
-watch(invoiceStatus, () => void loadInvoices())
+// Serialize the complete first view so hydration reuses the server response.
+const { data: initialState } = await useAsyncData(
+  `sms:page:finance/index:${ssrUser.value?.id ?? 'anonymous'}:${ssrRoute.path}:${JSON.stringify(ssrRoute.query)}`,
+  async () => {
+    reconciliationForm.periodEnd = localDate(today)
+    reconciliationForm.periodStart = `${reconciliationForm.periodEnd.slice(0, 7)}-01`
+    await refresh()
+    return {
+      invoices: invoices.value,
+      payments: payments.value,
+      reconciliations: reconciliations.value,
+      error: error.value,
+      periodStart: reconciliationForm.periodStart,
+      periodEnd: reconciliationForm.periodEnd
+    }
+  }
+)
+if (initialState.value) {
+  invoices.value = initialState.value.invoices
+  payments.value = initialState.value.payments
+  reconciliations.value = initialState.value.reconciliations
+  error.value = initialState.value.error
+  reconciliationForm.periodStart = initialState.value.periodStart
+  reconciliationForm.periodEnd = initialState.value.periodEnd
+}
 
-onMounted(async () => {
-  reconciliationForm.periodStart = localDate(new Date(today.getFullYear(), today.getMonth(), 1))
-  reconciliationForm.periodEnd = localDate(today)
-  await refresh()
-})
+watch(invoiceStatus, () => void loadInvoices())
 </script>
 
 <template>
@@ -255,10 +277,10 @@ onMounted(async () => {
       <header class="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 class="text-lg font-semibold text-highlighted">
-            财务对账
+            {{ s('财务对账') }}
           </h1>
           <p class="mt-1 text-xs text-muted">
-            线下缴费登记与对账批次；本模块不接真实支付网关，流水号由收费人手工录入。
+            {{ s('线下缴费登记与对账批次；本模块不接真实支付网关，流水号由收费人手工录入。') }}
           </p>
         </div>
         <UButton
@@ -268,7 +290,7 @@ onMounted(async () => {
           :loading="loading"
           @click="refresh()"
         >
-          刷新
+          {{ s('刷新') }}
         </UButton>
       </header>
 
@@ -288,16 +310,16 @@ onMounted(async () => {
       <section class="space-y-3 rounded-xl border border-default bg-default p-4">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <h2 class="text-sm font-medium text-highlighted">
-            应收账单
+            {{ s('应收账单') }}
           </h2>
           <USelect
             :model-value="invoiceStatus || '__all__'"
             :items="[
-              { label: '未缴', value: 'unpaid' },
-              { label: '部分缴', value: 'partial' },
-              { label: '已缴清', value: 'paid' },
-              { label: '已作废', value: 'void' },
-              { label: '全部状态', value: '__all__' }
+              { label: s('未缴'), value: 'unpaid' },
+              { label: s('部分缴'), value: 'partial' },
+              { label: s('已缴清'), value: 'paid' },
+              { label: s('已作废'), value: 'void' },
+              { label: s('全部状态'), value: '__all__' }
             ]"
             value-key="value"
             class="w-40"
@@ -310,13 +332,13 @@ onMounted(async () => {
           class="space-y-2 rounded-lg border border-primary/40 bg-primary/5 p-3"
         >
           <p class="text-xs text-muted">
-            为
+            {{ s('为') }}
             <span class="text-highlighted">{{ selectedInvoice.studentName ?? `#${selectedInvoice.studentId}` }}</span>
-            登记缴费 · 应收 {{ money(selectedInvoice.payable) }} · 未缴 {{ money(outstanding(selectedInvoice)) }}
+            {{ s('登记缴费 · 应收') }} {{ money(selectedInvoice.payable) }} {{ s('· 未缴') }} {{ money(outstanding(selectedInvoice)) }}
           </p>
           <div class="grid gap-2 sm:grid-cols-4">
             <label class="space-y-1 text-xs text-muted">
-              <span>金额 *</span>
+              <span>{{ s('金额 *') }}</span>
               <UInput
                 v-model="paymentForm.amount"
                 type="number"
@@ -326,7 +348,7 @@ onMounted(async () => {
               />
             </label>
             <label class="space-y-1 text-xs text-muted">
-              <span>方式</span>
+              <span>{{ s('方式') }}</span>
               <USelect
                 v-model="paymentForm.method"
                 :items="PAYMENT_METHODS"
@@ -334,10 +356,10 @@ onMounted(async () => {
               />
             </label>
             <label class="space-y-1 text-xs text-muted">
-              <span>流水号</span>
+              <span>{{ s('流水号') }}</span>
               <UInput
                 v-model="paymentForm.reference"
-                placeholder="可选"
+                :placeholder="s('可选')"
                 class="w-full"
               />
             </label>
@@ -347,14 +369,14 @@ onMounted(async () => {
                 icon="i-lucide-check"
                 @click="submitPayment()"
               >
-                确认收款
+                {{ s('确认收款') }}
               </UButton>
               <UButton
                 variant="ghost"
                 color="neutral"
                 @click="selectedInvoice = null"
               >
-                取消
+                {{ s('取消') }}
               </UButton>
             </div>
           </div>
@@ -364,7 +386,7 @@ onMounted(async () => {
           v-if="invoices.length === 0"
           class="rounded-lg border border-dashed border-default px-3 py-4 text-center text-xs text-muted"
         >
-          当前筛选条件下暂无账单
+          {{ s('当前筛选条件下暂无账单') }}
         </div>
         <div
           v-else
@@ -372,7 +394,7 @@ onMounted(async () => {
         >
           <DashboardBusinessTable
             :items="invoices"
-            :fields="[{ key: 'studentName', label: '学生', type: 'text' }, { key: 'feeName', label: '收费项', type: 'text' }, { key: 'payable', label: '应收', type: 'number' }, { key: 'paid', label: '已收', type: 'number' }, { key: 'status', label: '状态', type: 'text' }]"
+            :fields="[{ key: 'studentName', label: s('学生'), type: 'text' }, { key: 'feeName', label: s('收费项'), type: 'text' }, { key: 'payable', label: s('应收'), type: 'number' }, { key: 'paid', label: s('已收'), type: 'number' }, { key: 'status', label: s('状态'), type: 'text' }]"
           >
             <template #table-studentName="{ item: row }">
               <div class="px-3 py-2">
@@ -388,7 +410,7 @@ onMounted(async () => {
               <div class="px-3 py-2 text-toned">
                 {{ row.feeName ?? `#${row.feeItemId}` }}
                 <p class="text-xs text-muted">
-                  到期 {{ row.dueDate ?? '未设置' }}
+                  {{ s('到期') }} {{ row.dueDate ?? s('未设置') }}
                 </p>
               </div>
             </template>
@@ -399,7 +421,7 @@ onMounted(async () => {
                   v-if="row.credited > 0"
                   class="text-xs text-muted"
                 >
-                  退费减免 {{ money(row.credited) }}
+                  {{ s('退费减免') }} {{ money(row.credited) }}
                 </p>
               </div>
             </template>
@@ -428,7 +450,7 @@ onMounted(async () => {
                   icon="i-lucide-wallet"
                   @click="openPayment(row)"
                 >
-                  登记缴费
+                  {{ s('登记缴费') }}
                 </UButton>
                 <span
                   v-else
@@ -443,10 +465,10 @@ onMounted(async () => {
       <section class="space-y-3 rounded-xl border border-default bg-default p-4">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <h2 class="text-sm font-medium text-highlighted">
-            对账批次
+            {{ s('对账批次') }}
           </h2>
           <span class="text-xs text-muted">
-            按业务日期统计已登记收款，确认后留痕
+            {{ s('按业务日期统计已登记收款，确认后留痕') }}
           </span>
         </div>
 
@@ -455,7 +477,7 @@ onMounted(async () => {
           class="grid gap-3 sm:grid-cols-2 lg:grid-cols-5"
         >
           <label class="space-y-1 text-xs text-muted">
-            <span>开始日期 *</span>
+            <span>{{ s('开始日期 *') }}</span>
             <UInput
               v-model="reconciliationForm.periodStart"
               type="date"
@@ -463,7 +485,7 @@ onMounted(async () => {
             />
           </label>
           <label class="space-y-1 text-xs text-muted">
-            <span>结束日期 *</span>
+            <span>{{ s('结束日期 *') }}</span>
             <UInput
               v-model="reconciliationForm.periodEnd"
               type="date"
@@ -471,19 +493,19 @@ onMounted(async () => {
             />
           </label>
           <label class="space-y-1 text-xs text-muted">
-            <span>支付方式</span>
+            <span>{{ s('支付方式') }}</span>
             <USelect
               :model-value="reconciliationForm.method || '__all__'"
-              :items="[{ label: '全部方式', value: '__all__' }, ...PAYMENT_METHODS]"
+              :items="[{ label: s('全部方式'), value: '__all__' }, ...PAYMENT_METHODS]"
               value-key="value"
               @update:model-value="reconciliationForm.method = $event === '__all__' ? '' : String($event)"
             />
           </label>
           <label class="space-y-1 text-xs text-muted lg:col-span-1">
-            <span>备注</span>
+            <span>{{ s('备注') }}</span>
             <UInput
               v-model="reconciliationForm.notes"
-              placeholder="可选"
+              :placeholder="s('可选')"
               class="w-full"
             />
           </label>
@@ -494,7 +516,7 @@ onMounted(async () => {
               icon="i-lucide-file-check"
               @click="createReconciliation()"
             >
-              生成批次
+              {{ s('生成批次') }}
             </UButton>
           </div>
         </div>
@@ -503,7 +525,7 @@ onMounted(async () => {
           v-if="reconciliations.length === 0"
           class="rounded-lg border border-dashed border-default px-3 py-4 text-center text-xs text-muted"
         >
-          暂无对账批次
+          {{ s('暂无对账批次') }}
         </div>
         <div
           v-else
@@ -511,7 +533,7 @@ onMounted(async () => {
         >
           <DashboardBusinessTable
             :items="reconciliations"
-            :fields="[{ key: 'periodStart', label: '区间', type: 'text' }, { key: 'method', label: '方式', type: 'text' }, { key: 'paymentCount', label: '笔数', type: 'number' }, { key: 'totalAmount', label: '合计', type: 'number' }, { key: 'status', label: '状态', type: 'text' }]"
+            :fields="[{ key: 'periodStart', label: s('区间'), type: 'text' }, { key: 'method', label: s('方式'), type: 'text' }, { key: 'paymentCount', label: s('笔数'), type: 'number' }, { key: 'totalAmount', label: s('合计'), type: 'number' }, { key: 'status', label: s('状态'), type: 'text' }]"
           >
             <template #table-periodStart="{ item: row }">
               <div class="px-3 py-2 text-xs text-toned">
@@ -526,7 +548,7 @@ onMounted(async () => {
             </template>
             <template #table-method="{ item: row }">
               <div class="px-3 py-2 text-xs text-toned">
-                {{ row.method ? METHOD_LABELS[row.method] ?? row.method : '全部方式' }}
+                {{ row.method ? METHOD_LABELS[row.method] ?? row.method : s('全部方式') }}
               </div>
             </template>
             <template #table-paymentCount="{ item: row }">
@@ -546,7 +568,7 @@ onMounted(async () => {
                   variant="soft"
                   size="sm"
                 >
-                  {{ row.status === 'confirmed' ? '已确认' : '草稿' }}
+                  {{ row.status === 'confirmed' ? s('已确认') : s('草稿') }}
                 </UBadge>
                 <p
                   v-if="row.confirmedAt"
@@ -565,7 +587,7 @@ onMounted(async () => {
                   icon="i-lucide-lock"
                   @click="confirmReconciliation(row)"
                 >
-                  确认对账
+                  {{ s('确认对账') }}
                 </UButton>
                 <span
                   v-else
@@ -579,13 +601,13 @@ onMounted(async () => {
 
       <section class="space-y-2">
         <h2 class="text-sm font-medium text-highlighted">
-          最近收款
+          {{ s('最近收款') }}
         </h2>
         <div
           v-if="payments.length === 0"
           class="rounded-xl border border-default bg-default p-6 text-center text-sm text-muted"
         >
-          暂无收款记录
+          {{ s('暂无收款记录') }}
         </div>
         <div
           v-else
@@ -593,7 +615,7 @@ onMounted(async () => {
         >
           <DashboardBusinessTable
             :items="payments"
-            :fields="[{ key: 'paidAt', label: '时间', type: 'text' }, { key: 'studentName', label: '学生', type: 'text' }, { key: 'feeName', label: '收费项', type: 'text' }, { key: 'amount', label: '金额', type: 'number' }, { key: 'method', label: '方式', type: 'text' }, { key: 'reference', label: '流水号', type: 'text' }]"
+            :fields="[{ key: 'paidAt', label: s('时间'), type: 'text' }, { key: 'studentName', label: s('学生'), type: 'text' }, { key: 'feeName', label: s('收费项'), type: 'text' }, { key: 'amount', label: s('金额'), type: 'number' }, { key: 'method', label: s('方式'), type: 'text' }, { key: 'reference', label: s('流水号'), type: 'text' }]"
           >
             <template #table-paidAt="{ item: row }">
               <div class="px-3 py-2 text-xs text-toned">

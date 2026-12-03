@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import type { SmsToolTable, SmsToolTableColumn } from '../../composables/useSmsChat'
 
+const { s, dateLocale } = useSmsLocale()
+
 /**
  * Fixed result table for read capabilities. Columns come from the server
  * capability definition, so the layout never depends on model output.
@@ -15,19 +17,22 @@ const props = defineProps<{
   rowClickable?: boolean
   selectable?: boolean
   selected?: ReadonlySet<string>
+  canEdit?: boolean
+  expanded?: boolean
 }>()
 
 const emit = defineEmits<{
   rowClick: [row: Record<string, unknown>]
   toggleRow: [id: string]
+  rowEdit: [row: Record<string, unknown>]
 }>()
 
 function formatCell(value: unknown, column: SmsToolTableColumn): string {
   if (value === null || value === undefined || value === '') return '—'
-  if (column.format === 'boolean') return value ? '是' : '否'
+  if (column.format === 'boolean') return value ? s('是') : s('否')
   if (column.format === 'datetime') {
     const date = new Date(String(value))
-    return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString('zh-CN')
+    return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString(dateLocale.value, { timeZone: 'Asia/Shanghai', hour12: false })
   }
   if (column.format === 'number') {
     const n = Number(value)
@@ -55,7 +60,10 @@ const truncated = computed(() => props.table.total > props.table.rows.length)
 
 <template>
   <div class="mt-2 overflow-hidden rounded-lg border border-default">
-    <div class="hidden max-h-72 overflow-auto sm:block">
+    <div
+      class="hidden overflow-auto sm:block"
+      :class="expanded ? 'max-h-[65vh]' : 'max-h-72'"
+    >
       <table class="min-w-full border-collapse text-left text-xs">
         <thead class="sticky top-0 bg-elevated">
           <tr>
@@ -68,7 +76,13 @@ const truncated = computed(() => props.table.total > props.table.rows.length)
               :key="column.key"
               class="whitespace-nowrap border-b border-default px-2.5 py-1.5 font-medium text-toned"
             >
-              {{ column.label }}
+              {{ s(column.label) }}
+            </th>
+            <th
+              v-if="rowClickable"
+              class="border-b border-default px-2.5 py-1.5 font-medium text-toned"
+            >
+              {{ s('操作') }}
             </th>
           </tr>
         </thead>
@@ -90,7 +104,7 @@ const truncated = computed(() => props.table.total > props.table.rows.length)
                 type="checkbox"
                 class="size-3.5 rounded border-default"
                 :checked="isSelected(row)"
-                :aria-label="`选择第 ${index + 1} 行`"
+                :aria-label="s('选择第 {row} 行', { row: index + 1 })"
                 @change="emit('toggleRow', rowId(row)!)"
               >
             </td>
@@ -112,13 +126,34 @@ const truncated = computed(() => props.table.total > props.table.rows.length)
                 {{ formatCell(row[column.key], column) }}
               </template>
             </td>
+            <td
+              v-if="rowClickable"
+              class="whitespace-nowrap border-b border-default/60 px-2.5 py-1.5"
+              @click.stop
+            >
+              <button
+                type="button"
+                class="text-primary hover:underline"
+                @click="emit('rowClick', row)"
+              >
+                {{ s('查看') }}
+              </button>
+              <button
+                v-if="canEdit"
+                type="button"
+                class="ml-3 text-primary hover:underline"
+                @click="emit('rowEdit', row)"
+              >
+                {{ s('编辑') }}
+              </button>
+            </td>
           </tr>
           <tr v-if="table.rows.length === 0">
             <td
-              :colspan="table.columns.length + (selectable ? 1 : 0)"
+              :colspan="table.columns.length + (selectable ? 1 : 0) + (rowClickable ? 1 : 0)"
               class="px-2.5 py-3 text-center text-muted"
             >
-              没有匹配的数据
+              {{ s('没有匹配的数据') }}
             </td>
           </tr>
         </tbody>
@@ -137,7 +172,7 @@ const truncated = computed(() => props.table.total > props.table.rows.length)
           type="checkbox"
           class="mt-0.5 size-3.5 shrink-0 rounded border-default"
           :checked="isSelected(row)"
-          :aria-label="`选择第 ${index + 1} 行`"
+          :aria-label="s('选择第 {row} 行', { row: index + 1 })"
           @change="emit('toggleRow', rowId(row)!)"
         >
         <div class="min-w-0 flex-1">
@@ -156,7 +191,7 @@ const truncated = computed(() => props.table.total > props.table.rows.length)
             >
               <template v-if="column.key !== linkKey || !rowClickable">
                 <dt class="text-muted">
-                  {{ column.label }}
+                  {{ s(column.label) }}
                 </dt>
                 <dd class="truncate text-highlighted">
                   {{ formatCell(row[column.key], column) }}
@@ -164,13 +199,33 @@ const truncated = computed(() => props.table.total > props.table.rows.length)
               </template>
             </template>
           </dl>
+          <div
+            v-if="rowClickable"
+            class="mt-2 flex gap-3 text-xs"
+          >
+            <button
+              type="button"
+              class="text-primary hover:underline"
+              @click="emit('rowClick', row)"
+            >
+              {{ s('查看') }}
+            </button>
+            <button
+              v-if="canEdit"
+              type="button"
+              class="text-primary hover:underline"
+              @click="emit('rowEdit', row)"
+            >
+              {{ s('编辑') }}
+            </button>
+          </div>
         </div>
       </div>
       <p
         v-if="table.rows.length === 0"
         class="px-2.5 py-3 text-center text-xs text-muted"
       >
-        没有匹配的数据
+        {{ s('没有匹配的数据') }}
       </p>
     </div>
 
@@ -178,7 +233,7 @@ const truncated = computed(() => props.table.total > props.table.rows.length)
       v-if="truncated"
       class="border-t border-default bg-elevated px-2.5 py-1 text-[11px] text-muted"
     >
-      共 {{ table.total }} 条，仅显示前 {{ table.rows.length }} 条
+      {{ s('共 {total} 条，仅显示前 {count} 条', { total: table.total, count: table.rows.length }) }}
     </p>
   </div>
 </template>

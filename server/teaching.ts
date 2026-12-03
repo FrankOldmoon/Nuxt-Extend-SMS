@@ -21,7 +21,7 @@ import {
 import { assertSubjectInContext, assertTermInContext } from './academics'
 import { assertClassInContext, assignedClassIds, getStudent } from './students'
 import { guardianStudentIds, resolveGuardianStudentId } from './guardians'
-import { canUseSms, isSmsAdmin, requireSmsOrganization, type SmsActor } from './context'
+import { hasSmsRole, canUseSms, isSmsAdmin, requireSmsOrganization, type SmsActor } from './context'
 
 export const ASSIGNMENT_STATUSES = ['draft', 'published', 'closed'] as const
 export type AssignmentStatus = typeof ASSIGNMENT_STATUSES[number]
@@ -213,11 +213,11 @@ export async function listAssignments(actor: SmsActor, options: ListAssignmentQu
   const organizationId = requireAssignmentRead(actor)
   const conditions = [eq(smsAssignments.organizationId, organizationId)]
 
-  if (actor.roleName === 'student') {
+  if (hasSmsRole(actor.roleName, 'student')) {
     const student = await resolveStudent(actor)
     conditions.push(eq(smsAssignments.classId, student.classId ?? -1))
     conditions.push(eq(smsAssignments.status, 'published'))
-  } else if (actor.roleName === 'guardian') {
+  } else if (hasSmsRole(actor.roleName, 'guardian')) {
     const requested = await resolveGuardianStudentId(actor, options.studentId)
     if (requested !== null) {
       // 指定当前子女时按该子女的班级过滤，避免把其他子女班级的作业混在一起。
@@ -441,10 +441,10 @@ export async function listElections(actor: SmsActor, options: ElectionQuery = {}
   }
   const conditions = [eq(smsCourseElections.organizationId, organizationId)]
 
-  if (actor.roleName === 'student') {
+  if (hasSmsRole(actor.roleName, 'student')) {
     const student = await resolveStudent(actor)
     conditions.push(eq(smsCourseElections.studentId, student.id))
-  } else if (actor.roleName === 'guardian') {
+  } else if (hasSmsRole(actor.roleName, 'guardian')) {
     const requested = await resolveGuardianStudentId(actor, options.studentId)
     if (requested !== null) {
       conditions.push(eq(smsCourseElections.studentId, requested))
@@ -607,7 +607,7 @@ export async function setStudentElections(actor: SmsActor, input: SetElectionsBa
     if (input.studentId === undefined || input.studentId === null || input.studentId === '') {
       return await resolveStudent(actor)
     }
-    if (actor.roleName === 'guardian') {
+    if (hasSmsRole(actor.roleName, 'guardian')) {
       throw createError({ statusCode: 403, message: '家长不能代选科目' })
     }
     const row = await getStudent(actor, positiveId(input.studentId, 'studentId'))

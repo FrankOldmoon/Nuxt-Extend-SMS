@@ -1,15 +1,16 @@
+import { createCrudMutation, isCrudOutcomeUnknown } from '~/utils/crudMutation'
+
 /**
  * Shared detail/edit lifecycle for chat table components.
  *
  * Detail and update always go through the permission-checked generic CRUD API
- * (`/api/dashboard/data/<table>/<id>`), which also writes `audit_logs`. Saves
- * check the record's update stamp first so a stale dialog cannot silently
- * overwrite someone else's edit.
+ * (`/api/dashboard/data/<table>/<id>`). The server checks the edit version
+ * and records the write receipt in the same transaction as the update.
  */
 export interface UseChatRecordOptions {
   table: string
   fallbackError: string
-  onSaved?: (item: Record<string, unknown>) => void
+  onSaved?: (item: Record<string, unknown> | null, id: number) => void
 }
 
 function errorMessage(value: unknown, fallback: string): string {
@@ -37,59 +38,101 @@ function updateStamp(record: Record<string, unknown> | null | undefined): string
 }
 
 export function useChatRecord(options: UseChatRecordOptions) {
+  const requestFetch = useRequestFetch()
+  const toast = useToast()
+  const { s } = useSmsLocale()
   const dialogOpen = ref(false)
   const selected = ref<Record<string, unknown> | null>(null)
   const detailLoading = ref(false)
   const detailError = ref('')
   const saving = ref(false)
+  const unconfirmed = ref(false)
+  let submitted: Record<string, unknown> | undefined
+  let mutation = createCrudMutation()
+  let openedId: number | undefined
+  let disposed = false
+  let revision = 0
+  onScopeDispose(() => {
+    disposed = true
+    revision++
+  })
+
+  watch(dialogOpen, (open) => {
+    if (!open) {
+      revision += 1
+      detailLoading.value = false
+      saving.value = false
+    }
+  }, { flush: 'sync' })
 
   async function open(id: number): Promise<void> {
+    if (dialogOpen.value && openedId === id && (detailLoading.value || selected.value)) return
+    const requestRevision = ++revision
+    openedId = id
+    mutation = createCrudMutation()
+    submitted = undefined
+    unconfirmed.value = false
     dialogOpen.value = true
     selected.value = null
     detailError.value = ''
     detailLoading.value = true
+    saving.value = false
     try {
-      const response = await $fetch<{ item: Record<string, unknown> }>(
-        `/api/dashboard/data/${options.table}/${id}`
+      const response = await requestFetch<{ item: Record<string, unknown> }>(
+        `/api/dashboard/data/${options.table}/${id}`, { retry: 0, timeout: 15_000 }
       )
-      selected.value = response.item
+      if (requestRevision === revision) selected.value = response.item
     } catch (value) {
-      detailError.value = errorMessage(value, options.fallbackError)
+      if (requestRevision === revision) detailError.value = errorMessage(value, options.fallbackError)
     } finally {
-      detailLoading.value = false
+      if (requestRevision === revision) detailLoading.value = false
     }
+  }
+
+  function retryDetail(): void {
+    if (dialogOpen.value && openedId !== undefined) void open(openedId)
   }
 
   async function save(payload: Record<string, unknown>): Promise<void> {
-    const id = selected.value?.id
-    if (id === undefined || id === null) return
+    const id = openedId
+    if (!dialogOpen.value || !selected.value || !id || saving.value) return
+    const requestRevision = revision
     saving.value = true
     detailError.value = ''
+    submitted ??= { ...payload }
+    let result: { item: Record<string, unknown> | null }
     try {
-      // Optimistic concurrency: refuse to overwrite a row changed elsewhere.
-      const before = updateStamp(selected.value)
-      if (before) {
-        const latest = await $fetch<{ item: Record<string, unknown> }>(
-          `/api/dashboard/data/${options.table}/${String(id)}`
-        )
-        if (updateStamp(latest.item) && updateStamp(latest.item) !== before) {
-          detailError.value = '记录已被他人修改，请关闭弹窗后重新打开再试。'
-          return
-        }
-      }
-
-      const response = await $fetch<{ item: Record<string, unknown> }>(
-        `/api/dashboard/data/${options.table}/${String(id)}`,
-        { method: 'PUT', body: payload }
-      )
-      selected.value = response.item
-      options.onSaved?.(response.item)
+      result = await mutation.run(requestFetch, `/api/dashboard/data/${options.table}/${id}`, {
+        method: 'PUT', body: submitted, receipts: true, expectedUpdatedAt: updateStamp(selected.value) || undefined
+      })
     } catch (value) {
-      detailError.value = errorMessage(value, options.fallbackError)
+      if (requestRevision !== revision) return
+      unconfirmed.value = isCrudOutcomeUnknown(value)
+      if (unconfirmed.value) {
+        detailError.value = '尚未确认保存结果，请重新确认本次保存。'
+      } else {
+        submitted = undefined
+        const code = (value as { data?: { data?: { code?: string } } } | null)?.data?.data?.code
+        detailError.value = code === 'STALE_RECORD'
+          ? '记录已被他人修改，请关闭弹窗后重新打开再试。'
+          : errorMessage(value, '保存记录失败')
+      }
+      return
     } finally {
-      saving.value = false
+      if (requestRevision === revision) saving.value = false
     }
+    if (disposed) return
+    if (requestRevision === revision) {
+      submitted = undefined
+      unconfirmed.value = false
+      selected.value = result.item
+      if (!result.item) {
+        dialogOpen.value = false
+        toast.add({ title: s('已保存。此记录已不在当前可查看范围内。'), color: 'success' })
+      }
+    }
+    options.onSaved?.(result.item, id)
   }
 
-  return { dialogOpen, selected, detailLoading, detailError, saving, open, save }
+  return { dialogOpen, selected, detailLoading, detailError, saving, unconfirmed, open, retryDetail, save }
 }

@@ -1,5 +1,12 @@
 <script setup lang="ts">
-definePageMeta({ middleware: 'auth', layout: 'sms' })
+definePageMeta({ middleware: 'auth', layout: 'sms', key: 'sms-scores' })
+
+const { s } = useSmsLocale()
+const localePath = useLocalePath()
+
+const requestFetch = useRequestFetch()
+const ssrUser = useAuth().user
+const ssrRoute = useRoute()
 
 interface ExamRow {
   id: number
@@ -31,7 +38,7 @@ interface ScoreRow {
   remark: string | null
 }
 
-useHead({ title: 'SMS 成绩查询' })
+useHead(() => ({ title: s('SMS 成绩查询') }))
 
 const route = useRoute()
 const exams = ref<ExamRow[]>([])
@@ -39,14 +46,14 @@ const classes = ref<ClassRow[]>([])
 const rows = ref<ScoreRow[]>([])
 const examId = ref('')
 const classId = ref('')
-const childId = ref<number | null>(null)
+const { selectedId: childId, ready: childrenReady } = useSmsChildren()
 const search = ref(typeof route.query.q === 'string' ? route.query.q : '')
 const loading = ref(false)
 const initialized = ref(false)
 const error = ref('')
 
 const examOptions = computed(() => [
-  { label: '全部考试', value: '__all__' },
+  { label: s('全部考试'), value: '__all__' },
   ...exams.value.map(exam => ({
     label: `${exam.name} · ${exam.className ?? ''} · ${exam.examDate}`,
     value: String(exam.id)
@@ -54,7 +61,7 @@ const examOptions = computed(() => [
 ])
 
 const classOptions = computed(() => [
-  { label: '全部班级', value: '__all__' },
+  { label: s('全部班级'), value: '__all__' },
   ...classes.value.map(item => ({ label: item.name, value: String(item.id) }))
 ])
 
@@ -65,8 +72,8 @@ function csvCell(value: string): string {
 
 async function loadOptions(): Promise<void> {
   const [examRows, classRows] = await Promise.all([
-    $fetch<ExamRow[]>('/api/modules/sms/exams', { query: { limit: 200 } }).catch(() => []),
-    $fetch<ClassRow[]>('/api/modules/sms/classes', { query: { limit: 200 } }).catch(() => [])
+    requestFetch<ExamRow[]>('/api/modules/sms/exams', { query: { limit: 200 } }).catch(() => []),
+    requestFetch<ClassRow[]>('/api/modules/sms/classes', { query: { limit: 200 } }).catch(() => [])
   ])
   exams.value = examRows
   classes.value = classRows
@@ -78,14 +85,14 @@ let examOptionsRequest = 0
 async function loadClassExams(): Promise<void> {
   const request = ++examOptionsRequest
   try {
-    const data = await $fetch<ExamRow[]>('/api/modules/sms/exams', {
+    const data = await requestFetch<ExamRow[]>('/api/modules/sms/exams', {
       query: { classId: classId.value || undefined, limit: 200 }
     })
     if (request === examOptionsRequest) exams.value = data
   } catch (err) {
     if (request === examOptionsRequest) {
       exams.value = []
-      error.value = err instanceof Error ? err.message : '考试列表加载失败'
+      error.value = err instanceof Error ? err.message : s('考试列表加载失败')
     }
   }
 }
@@ -94,7 +101,7 @@ async function load(): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    rows.value = await $fetch<ScoreRow[]>('/api/modules/sms/scores', {
+    rows.value = await requestFetch<ScoreRow[]>('/api/modules/sms/scores', {
       query: {
         examId: examId.value || undefined,
         classId: classId.value || undefined,
@@ -104,7 +111,7 @@ async function load(): Promise<void> {
       }
     })
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '成绩列表加载失败'
+    error.value = err instanceof Error ? err.message : s('成绩列表加载失败')
   } finally {
     loading.value = false
     initialized.value = true
@@ -112,8 +119,8 @@ async function load(): Promise<void> {
 }
 
 function formatScore(row: ScoreRow): string {
-  if (row.absent) return '缺考'
-  return row.score === null ? '未录入' : `${row.score} / ${row.fullScore}`
+  if (row.absent) return s('缺考')
+  return row.score === null ? s('未录入') : `${row.score} / ${row.fullScore}`
 }
 
 function exportCsv(): void {
@@ -140,6 +147,35 @@ function exportCsv(): void {
 }
 
 let debounce: ReturnType<typeof setTimeout> | null = null
+
+onBeforeUnmount(() => {
+  if (debounce) clearTimeout(debounce)
+})
+await childrenReady
+
+// Serialize the complete first view so hydration reuses the server response.
+const { data: initialState } = await useAsyncData(
+  `sms:page:scores/index:${ssrUser.value?.id ?? 'anonymous'}:${ssrRoute.path}:${JSON.stringify(ssrRoute.query)}:${childId.value ?? 'all'}`,
+  async () => {
+    await loadOptions()
+    await load()
+    return {
+      exams: exams.value,
+      classes: classes.value,
+      rows: rows.value,
+      initialized: initialized.value,
+      error: error.value
+    }
+  }
+)
+if (initialState.value) {
+  exams.value = initialState.value.exams
+  classes.value = initialState.value.classes
+  rows.value = initialState.value.rows
+  initialized.value = initialState.value.initialized
+  error.value = initialState.value.error
+}
+
 watch([examId, childId], () => void load())
 watch(classId, async () => {
   examId.value = ''
@@ -150,14 +186,6 @@ watch(search, () => {
   if (debounce) clearTimeout(debounce)
   debounce = setTimeout(() => void load(), 300)
 })
-
-onMounted(async () => {
-  await loadOptions()
-  await load()
-})
-onBeforeUnmount(() => {
-  if (debounce) clearTimeout(debounce)
-})
 </script>
 
 <template>
@@ -166,10 +194,10 @@ onBeforeUnmount(() => {
       <header class="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 class="text-lg font-semibold text-highlighted">
-            成绩查询
+            {{ s('成绩查询') }}
           </h1>
           <p class="mt-1 text-xs text-muted">
-            仅展示当前用户可见班级与已发布考试（教师可见草稿）。
+            {{ s('仅展示当前用户可见班级与已发布考试（教师可见草稿）。') }}
           </p>
         </div>
         <div class="flex items-center gap-2">
@@ -180,7 +208,7 @@ onBeforeUnmount(() => {
             :disabled="rows.length === 0"
             @click="exportCsv()"
           >
-            导出 CSV
+            {{ s('导出 CSV') }}
           </UButton>
           <UButton
             size="xs"
@@ -189,15 +217,15 @@ onBeforeUnmount(() => {
             :loading="loading"
             @click="load()"
           >
-            刷新
+            {{ s('刷新') }}
           </UButton>
           <UButton
             size="xs"
             variant="soft"
             icon="i-lucide-upload"
-            to="/sms/scores/import"
+            :to="localePath('/sms/scores/import')"
           >
-            成绩导入
+            {{ s('成绩导入') }}
           </UButton>
         </div>
       </header>
@@ -206,7 +234,7 @@ onBeforeUnmount(() => {
         <UInput
           v-model="search"
           icon="i-lucide-search"
-          placeholder="搜索学生姓名或学号"
+          :placeholder="s('搜索学生姓名或学号')"
           class="w-64"
         />
         <USelect
@@ -237,7 +265,7 @@ onBeforeUnmount(() => {
         v-if="rows.length === 200"
         class="text-xs text-muted"
       >
-        当前显示最多 200 条成绩，请选择班级和考试，或搜索学号查看完整的个人成绩。
+        {{ s('当前显示最多 200 条成绩，请选择班级和考试，或搜索学号查看完整的个人成绩。') }}
       </p>
 
       <div
@@ -255,7 +283,7 @@ onBeforeUnmount(() => {
         v-else-if="rows.length === 0"
         class="rounded-xl border border-default bg-default p-6 text-center text-sm text-muted"
       >
-        没有符合条件的成绩记录
+        {{ s('没有符合条件的成绩记录') }}
       </p>
 
       <div
@@ -264,7 +292,7 @@ onBeforeUnmount(() => {
       >
         <DashboardBusinessTable
           :items="rows"
-          :fields="[{ key: 'examName', label: '考试', type: 'text' }, { key: 'className', label: '班级', type: 'text' }, { key: 'studentName', label: '学生', type: 'text' }, { key: 'studentNo', label: '学号', type: 'text' }, { key: 'score', label: '成绩', type: 'number' }]"
+          :fields="[{ key: 'examName', label: s('考试'), type: 'text' }, { key: 'className', label: s('班级'), type: 'text' }, { key: 'studentName', label: s('学生'), type: 'text' }, { key: 'studentNo', label: s('学号'), type: 'text' }, { key: 'score', label: s('成绩'), type: 'number' }]"
         >
           <template #table-examName="{ item: row }">
             <div class="px-3 py-2">
@@ -306,7 +334,7 @@ onBeforeUnmount(() => {
       </div>
 
       <p class="text-center text-xs text-muted">
-        共 {{ rows.length }} 条（单次最多 200 条）
+        {{ s('共 {p0} 条（单次最多 200 条）', { p0: rows.length }) }}
       </p>
     </div>
   </div>

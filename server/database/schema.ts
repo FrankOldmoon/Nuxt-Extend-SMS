@@ -14,6 +14,78 @@ import {
   varchar
 } from 'drizzle-orm/pg-core'
 
+export const smsStudentAwards = pgTable('sms_student_awards', {
+  id: serial('id').primaryKey(),
+  cardNumber: text('card_number').notNull(),
+  className: text('class_name'),
+  chineseName: text('chinese_name'),
+  englishName: text('english_name'),
+  teacher: text('teacher'),
+  competition: text('competition').notNull(),
+  award: text('award').notNull(),
+  organiser: text('organiser'),
+  resultDate: date('result_date'),
+  certificate: text('certificate'),
+  remarks: text('remarks'),
+  organizationId: integer('organization_id').notNull(),
+  tenantId: integer('tenant_id'),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull()
+})
+
+export const smsSchoolTrophies = pgTable('sms_school_trophies', {
+  id: serial('id').primaryKey(),
+  trophy: text('trophy').notNull(),
+  ranking: text('ranking'),
+  awardDate: date('award_date'),
+  photo: text('photo'),
+  location: text('location'),
+  organizationId: integer('organization_id').notNull(),
+  tenantId: integer('tenant_id'),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull()
+})
+
+export const smsDepartmentContacts = pgTable('sms_department_contacts', {
+  id: serial('id').primaryKey(),
+  organizationId: integer('organization_id').notNull(),
+  tenantId: integer('tenant_id'),
+  englishName: text('english_name').notNull(),
+  chineseName: text('chinese_name'),
+  phone: text('phone'),
+  email: text('email'),
+  sourceFile: text('source_file'),
+  sourcePage: integer('source_page'),
+  sourceRow: integer('source_row'),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
+}, table => ({
+  sourceKey: uniqueIndex('sms_dept_source_idx').on(table.organizationId, table.sourceFile, table.sourcePage, table.sourceRow)
+}))
+
+export const smsScheduleRecords = pgTable('sms_schedule_records', {
+  id: serial('id').primaryKey(),
+  organizationId: integer('organization_id').notNull(),
+  collection: text('collection').notNull(),
+  kind: text('kind').notNull(),
+  division: text('division').notNull(),
+  owner: text('owner').notNull(),
+  detail: text('detail').notNull(),
+  weekday: integer('weekday'),
+  period: text('period'),
+  time: text('time'),
+  startDate: date('start_date'),
+  endDate: date('end_date'),
+  editionDate: date('edition_date'),
+  schoolYearEnd: date('school_year_end'),
+  sourceFile: text('source_file').notNull(),
+  sourcePage: integer('source_page').notNull(),
+  classCode: text('class_code'),
+  classId: integer('class_id'),
+  teacherUserId: integer('teacher_user_id'),
+  searchText: text('search_text').notNull()
+})
+
 export const smsAcademicYears = pgTable(
   'sms_academic_years',
   {
@@ -94,7 +166,17 @@ export const smsTeachers = pgTable(
     userId: integer('user_id').notNull(),
     name: varchar('name', { length: 120 }),
     employeeNo: varchar('employee_no', { length: 40 }),
+    englishName: varchar('english_name', { length: 160 }),
+    chineseName: varchar('chinese_name', { length: 120 }),
+    prefix: varchar('prefix', { length: 20 }),
+    division: varchar('division', { length: 160 }),
+    jobTitle: text('job_title'),
+    email: varchar('email', { length: 500 }),
+    classLabel: varchar('class_label', { length: 120 }),
+    avatarPath: varchar('avatar_path', { length: 500 }),
+    sourceData: jsonb('source_data'),
     deletedAt: timestamp('deleted_at', { withTimezone: true }),
+    updatedAt: timestamp('updated_at', { withTimezone: true, precision: 3 }).defaultNow().notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
   },
   table => ({
@@ -115,7 +197,11 @@ export const smsClasses = pgTable(
     name: varchar('name', { length: 120 }).notNull(),
     /** Homeroom teacher (platform user id); drives `homeroomClass` data scope. */
     homeroomUserId: integer('homeroom_user_id'),
+    homeroom: varchar('homeroom', { length: 80 }),
+    classTeacherNames: text('class_teacher_names'),
+    sourceData: jsonb('source_data'),
     deletedAt: timestamp('deleted_at', { withTimezone: true }),
+    updatedAt: timestamp('updated_at', { withTimezone: true, precision: 3 }).defaultNow().notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
   },
   table => ({
@@ -136,9 +222,20 @@ export const smsStudents = pgTable(
     userId: integer('user_id'),
     name: varchar('name', { length: 120 }).notNull(),
     studentNo: varchar('student_no', { length: 40 }).notNull(),
-    /** active | suspended | transferred | graduated */
+    englishName: varchar('english_name', { length: 160 }),
+    chineseName: varchar('chinese_name', { length: 120 }),
+    preferredName: varchar('preferred_name', { length: 120 }),
+    gender: varchar('gender', { length: 10 }),
+    classNumber: integer('class_number'),
+    house: varchar('house', { length: 120 }),
+    houseColour: varchar('house_colour', { length: 40 }),
+    remarks: text('remarks'),
+    avatarPath: varchar('avatar_path', { length: 500 }),
+    sourceData: jsonb('source_data'),
+    /** active | suspended | transferred | graduated | withdrawn */
     status: varchar('status', { length: 20 }).notNull().default('active'),
     deletedAt: timestamp('deleted_at', { withTimezone: true }),
+    updatedAt: timestamp('updated_at', { withTimezone: true, precision: 3 }).defaultNow().notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
   },
   table => ({

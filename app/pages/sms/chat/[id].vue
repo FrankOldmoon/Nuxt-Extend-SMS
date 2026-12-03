@@ -1,5 +1,5 @@
 <script setup lang="ts">
-definePageMeta({ middleware: 'auth', layout: 'sms' })
+definePageMeta({ middleware: 'auth', layout: 'sms', key: route => `sms-chat-${route.params.id}` })
 
 const route = useRoute()
 const conversationId = computed(() => {

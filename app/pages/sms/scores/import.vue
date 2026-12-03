@@ -1,5 +1,11 @@
 <script setup lang="ts">
-definePageMeta({ middleware: 'auth', layout: 'sms' })
+definePageMeta({ middleware: 'auth', layout: 'sms', key: 'sms-scores-import' })
+
+const { s } = useSmsLocale()
+
+const requestFetch = useRequestFetch()
+const ssrUser = useAuth().user
+const ssrRoute = useRoute()
 
 interface ExamRow {
   id: number
@@ -29,7 +35,7 @@ interface ImportResult {
   errorsCsv: string
 }
 
-useHead({ title: 'SMS 成绩导入' })
+useHead(() => ({ title: s('SMS 成绩导入') }))
 
 const exams = ref<ExamRow[]>([])
 const examId = ref('')
@@ -50,7 +56,7 @@ const examOptions = computed(() => exams.value.map(exam => ({
 })))
 
 const columnOptions = computed(() => headers.value.map((header, index) => ({
-  label: `${header || `第 ${index + 1} 列`}（第 ${index + 1} 列）`,
+  label: s('{p0}（第 {p1} 列）', { p0: header || s('第 {p0} 列', { p0: index + 1 }), p1: index + 1 }),
   value: String(index)
 })))
 
@@ -62,9 +68,9 @@ const canPreview = computed(() => Boolean(examId.value)
 
 async function loadExams(): Promise<void> {
   try {
-    exams.value = await $fetch<ExamRow[]>('/api/modules/sms/exams', { query: { limit: 200 } })
+    exams.value = await requestFetch<ExamRow[]>('/api/modules/sms/exams', { query: { limit: 200 } })
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '考试列表加载失败'
+    error.value = err instanceof Error ? err.message : s('考试列表加载失败')
   }
 }
 
@@ -121,7 +127,7 @@ function analyzeCsv(): void {
   result.value = null
   const rows = parseCsv(rawCsv.value)
   if (rows.length < 2) {
-    error.value = 'CSV 至少需要表头和一行数据'
+    error.value = s('CSV 至少需要表头和一行数据')
     return
   }
   parsedRows.value = rows
@@ -152,16 +158,16 @@ async function submit(dryRun: boolean): Promise<void> {
   error.value = ''
   const id = Number(examId.value)
   if (!Number.isSafeInteger(id) || id <= 0) {
-    error.value = '请选择考试'
+    error.value = s('请选择考试')
     return
   }
   if (!canPreview.value) {
-    error.value = '请完成字段映射'
+    error.value = s('请完成字段映射')
     return
   }
   running.value = true
   try {
-    const response = await $fetch<ImportResult>('/api/modules/sms/scores/import', {
+    const response = await requestFetch<ImportResult>('/api/modules/sms/scores/import', {
       method: 'POST',
       body: { examId: id, csv: buildCanonicalCsv(), dryRun }
     })
@@ -172,7 +178,7 @@ async function submit(dryRun: boolean): Promise<void> {
       step.value = 3
     }
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '导入失败'
+    error.value = err instanceof Error ? err.message : s('导入失败')
   } finally {
     running.value = false
   }
@@ -201,7 +207,21 @@ function restart(): void {
   error.value = ''
 }
 
-onMounted(loadExams)
+// Serialize the complete first view so hydration reuses the server response.
+const { data: initialState } = await useAsyncData(
+  `sms:page:scores/import:${ssrUser.value?.id ?? 'anonymous'}:${ssrRoute.path}:${JSON.stringify(ssrRoute.query)}`,
+  async () => {
+    await loadExams()
+    return {
+      exams: exams.value,
+      error: error.value
+    }
+  }
+)
+if (initialState.value) {
+  exams.value = initialState.value.exams
+  error.value = initialState.value.error
+}
 </script>
 
 <template>
@@ -209,24 +229,24 @@ onMounted(loadExams)
     <div class="mx-auto max-w-4xl space-y-4">
       <header>
         <h1 class="text-lg font-semibold text-highlighted">
-          成绩导入
+          {{ s('成绩导入') }}
         </h1>
         <p class="mt-1 text-xs text-muted">
-          上传 → 字段映射/干跑预览 → 确认写入，共三步。
+          {{ s('上传 → 字段映射/干跑预览 → 确认写入，共三步。') }}
         </p>
       </header>
 
       <ol class="flex items-center gap-2 text-xs text-muted">
         <li :class="step >= 1 ? 'text-primary' : ''">
-          1. 上传
+          {{ s('1. 上传') }}
         </li>
         <li>→</li>
         <li :class="step >= 2 ? 'text-primary' : ''">
-          2. 映射与预览
+          {{ s('2. 映射与预览') }}
         </li>
         <li>→</li>
         <li :class="step >= 3 ? 'text-primary' : ''">
-          3. 完成
+          {{ s('3. 完成') }}
         </li>
       </ol>
 
@@ -244,7 +264,7 @@ onMounted(loadExams)
         <USelect
           v-model="examId"
           :items="examOptions"
-          placeholder="选择考试"
+          :placeholder="s('选择考试')"
           value-key="value"
         />
         <div class="flex flex-wrap items-center gap-3">
@@ -254,7 +274,7 @@ onMounted(loadExams)
             class="text-xs"
             @change="onFile"
           >
-          <span class="text-xs text-muted">或直接粘贴 CSV</span>
+          <span class="text-xs text-muted">{{ s('或直接粘贴 CSV') }}</span>
         </div>
         <UTextarea
           v-model="rawCsv"
@@ -266,7 +286,7 @@ onMounted(loadExams)
           :disabled="!rawCsv.trim()"
           @click="analyzeCsv()"
         >
-          解析并进入映射
+          {{ s('解析并进入映射') }}
         </UButton>
       </section>
 
@@ -276,21 +296,21 @@ onMounted(loadExams)
       >
         <div class="grid gap-3 sm:grid-cols-2">
           <label class="space-y-1 text-xs text-muted">
-            <span>学号列</span>
+            <span>{{ s('学号列') }}</span>
             <USelect
               v-model="studentNoIndex"
               :items="columnOptions"
               value-key="value"
-              placeholder="选择列"
+              :placeholder="s('选择列')"
             />
           </label>
           <label class="space-y-1 text-xs text-muted">
-            <span>成绩列</span>
+            <span>{{ s('成绩列') }}</span>
             <USelect
               v-model="scoreIndex"
               :items="columnOptions"
               value-key="value"
-              placeholder="选择列"
+              :placeholder="s('选择列')"
             />
           </label>
         </div>
@@ -302,7 +322,7 @@ onMounted(loadExams)
             :disabled="!canPreview"
             @click="submit(true)"
           >
-            干跑预览
+            {{ s('干跑预览') }}
           </UButton>
           <UButton
             color="success"
@@ -310,13 +330,13 @@ onMounted(loadExams)
             :disabled="!canPreview || !preview || preview.valid === 0"
             @click="submit(false)"
           >
-            确认导入
+            {{ s('确认导入') }}
           </UButton>
           <UButton
             variant="ghost"
             @click="restart()"
           >
-            重新上传
+            {{ s('重新上传') }}
           </UButton>
         </div>
 
@@ -326,7 +346,7 @@ onMounted(loadExams)
         >
           <div class="flex flex-wrap items-center justify-between gap-2">
             <p class="text-xs text-muted">
-              预览：共 {{ preview.total }} 行，有效 {{ preview.valid }}，无效 {{ preview.invalid }}。
+              {{ s('预览：共 {p0} 行，有效 {p1}，无效 {p2}。', { p0: preview.total, p1: preview.valid, p2: preview.invalid }) }}
             </p>
             <UButton
               v-if="preview.invalid > 0"
@@ -335,13 +355,13 @@ onMounted(loadExams)
               icon="i-lucide-download"
               @click="downloadErrors(preview)"
             >
-              下载错误 CSV
+              {{ s('下载错误 CSV') }}
             </UButton>
           </div>
           <div class="max-h-64 overflow-y-auto">
             <DashboardBusinessTable
               :items="preview.rows"
-              :fields="[{ key: 'line', label: '行', type: 'number' }, { key: 'studentNo', label: '学号', type: 'text' }, { key: 'status', label: '状态', type: 'text' }, { key: 'message', label: '说明', type: 'text' }]"
+              :fields="[{ key: 'line', label: s('行'), type: 'number' }, { key: 'studentNo', label: s('学号'), type: 'text' }, { key: 'status', label: s('状态'), type: 'text' }, { key: 'message', label: s('说明'), type: 'text' }]"
               row-key="line"
             >
               <template #table-line="{ item: row }">
@@ -375,7 +395,7 @@ onMounted(loadExams)
       >
         <div class="flex flex-wrap items-center justify-between gap-2">
           <h2 class="text-sm font-medium text-highlighted">
-            导入完成
+            {{ s('导入完成') }}
           </h2>
           <UButton
             v-if="result.invalid > 0"
@@ -384,18 +404,17 @@ onMounted(loadExams)
             icon="i-lucide-download"
             @click="downloadErrors(result)"
           >
-            下载错误 CSV
+            {{ s('下载错误 CSV') }}
           </UButton>
         </div>
         <p class="text-xs text-muted">
-          共 {{ result.total }} 行，有效 {{ result.valid }}，无效 {{ result.invalid }}，
-          已写入 {{ result.imported }}，跳过 {{ result.skipped }}。
+          {{ s('共 {p0} 行，有效 {p1}，无效 {p2}，已写入 {p3}，跳过 {p4}。', { p0: result.total, p1: result.valid, p2: result.invalid, p3: result.imported, p4: result.skipped }) }}
         </p>
         <UButton
           variant="soft"
           @click="restart()"
         >
-          再导入一批
+          {{ s('再导入一批') }}
         </UButton>
       </section>
     </div>

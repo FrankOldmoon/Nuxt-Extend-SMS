@@ -10,7 +10,7 @@ import { and, desc, eq, ilike, inArray, isNull, or } from 'drizzle-orm'
 import { createError } from 'h3'
 import { db, writeAudit } from '../../../server/sdk'
 import { smsKnowledgeArticles } from './database/schema'
-import { canUseSms, isSmsAdmin, requireSmsOrganization, type SmsActor } from './context'
+import { hasSmsRole, canUseSms, isSmsAdmin, requireSmsOrganization, type SmsActor } from './context'
 
 // ---------------------------------------------------------------------------
 // 可选语义检索（不依赖 pgvector）
@@ -127,8 +127,8 @@ export function normalizeKnowledgeStatus(value: unknown): KnowledgeStatus {
 
 /** Audience filter for the viewer's role. */
 export function knowledgeAudiencesFor(roleName: string | null | undefined): KnowledgeAudience[] {
-  if (roleName === 'student') return ['all', 'student']
-  if (roleName === 'guardian') return ['all', 'guardian']
+  if (hasSmsRole(roleName, 'student')) return ['all', 'student']
+  if (hasSmsRole(roleName, 'guardian')) return ['all', 'guardian']
   return ['all', 'staff']
 }
 

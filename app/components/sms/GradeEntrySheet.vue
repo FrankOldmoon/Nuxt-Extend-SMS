@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { createCrudMutation, isCrudOutcomeUnknown } from '~/utils/crudMutation'
 /**
  * Chat component `sms.grade-entry-sheet`.
  *
@@ -33,12 +34,15 @@ interface SheetResponse {
 const props = defineProps<{ examId: number }>()
 
 const { can } = useSmsPermission()
+const requestFetch = useRequestFetch()
+const { s } = useSmsLocale()
 const canEdit = computed(() => can('scores', 'update'))
 
-const loading = ref(true)
 const saving = ref(false)
-const error = ref('')
 const notice = ref('')
+const savedCounts = ref<{ created: number, corrected: number } | null>(null)
+const noticeText = computed(() => savedCounts.value ? s('已保存：新增 {created} 条，更正 {corrected} 条', savedCounts.value) : s(notice.value))
+const actionError = ref('')
 const exam = ref<SheetExam | null>(null)
 const rows = ref<SheetRow[]>([])
 const drafts = ref<Record<number, { score: string, absent: boolean }>>({})
@@ -60,38 +64,41 @@ function errorMessage(value: unknown): string {
   return '加载成绩单失败'
 }
 
-async function load(): Promise<void> {
-  loading.value = true
-  error.value = ''
-  notice.value = ''
-  try {
-    const data = await $fetch<SheetResponse>('/api/modules/sms/scores/sheet', {
-      query: { examId: props.examId }
-    })
-    exam.value = data.exam
-    rows.value = data.rows
-    const next: Record<number, { score: string, absent: boolean }> = {}
-    for (const row of data.rows) {
-      next[row.studentId] = {
-        score: row.score === null ? '' : String(row.score),
-        absent: row.absent
-      }
-    }
-    drafts.value = next
-  } catch (value) {
-    error.value = errorMessage(value)
-    rows.value = []
-  } finally {
-    loading.value = false
-  }
+const sheetQuery = () => ({ examId: props.examId })
+function fetchSheet(query = sheetQuery(), signal?: AbortSignal) {
+  return requestFetch<SheetResponse>('/api/modules/sms/scores/sheet', {
+    query, signal
+  })
 }
 
-onMounted(load)
-watch(() => props.examId, () => {
-  void load()
+function applySheet(data: SheetResponse | null | undefined) {
+  exam.value = data?.exam ?? null
+  rows.value = data?.rows ?? []
+  const next: Record<number, { score: string, absent: boolean }> = {}
+  for (const row of rows.value) {
+    next[row.studentId] = {
+      score: row.score === null ? '' : String(row.score),
+      absent: row.absent
+    }
+  }
+  drafts.value = next
+}
+
+const initial = await useSmsCardData('grade-entry', () => fetchSheet(), sheetQuery())
+applySheet(initial.data.value)
+const { loading, error, hasData, scopeMatches, canAct, refresh: load } = useSmsCardRefresh(sheetQuery, {
+  request: fetchSheet, apply: applySheet, errorMessage,
+  initialData: !!initial.data.value,
+  initialError: initial.error.value ? errorMessage(initial.error.value) : ''
 })
 
 const editable = computed(() => canEdit.value && exam.value?.status === 'draft')
+const writable = computed(() => editable.value && canAct.value && !saving.value)
+watch(sheetQuery, () => {
+  savedCounts.value = null
+  notice.value = ''
+  actionError.value = ''
+})
 
 interface SaveEntry {
   studentId: number
@@ -101,7 +108,8 @@ interface SaveEntry {
 }
 
 async function save(): Promise<void> {
-  if (!exam.value || !editable.value) return
+  if (!exam.value || !writable.value) return
+  const savedExamId = exam.value.id
   const entries: SaveEntry[] = []
   for (const row of rows.value) {
     const draft = drafts.value[row.studentId]
@@ -114,21 +122,36 @@ async function save(): Promise<void> {
   }
 
   if (entries.length === 0) {
+    savedCounts.value = null
     notice.value = '没有需要保存的改动'
     return
   }
 
   saving.value = true
-  error.value = ''
+  actionError.value = ''
+  savedCounts.value = null
+  notice.value = ''
   try {
-    const result = await $fetch<{ created: number, corrected: number }>('/api/modules/sms/scores', {
-      method: 'POST',
-      body: { examId: props.examId, entries }
+    const result = await createCrudMutation().run<{ created: number, corrected: number }>(requestFetch, '/api/modules/sms/scores', {
+      method: 'POST', receipts: false,
+      body: { examId: savedExamId, entries }
     })
-    notice.value = `已保存：新增 ${result.created} 条，更正 ${result.corrected} 条`
+    if (savedExamId !== props.examId) return
+    savedCounts.value = result
     await load()
   } catch (value) {
-    error.value = errorMessage(value)
+    if (savedExamId !== props.examId) return
+    if (!isCrudOutcomeUnknown(value)) {
+      actionError.value = errorMessage(value)
+      return
+    }
+    const latest = await load()
+    if (savedExamId !== props.examId) return
+    if (latest && entries.every(entry => latest.rows.some(row => row.studentId === entry.studentId && row.score === entry.score && row.absent === entry.absent))) {
+      notice.value = '已核对，服务器记录与本次提交一致。'
+    } else {
+      actionError.value = '保存结果尚未确认，请刷新并核对服务器记录。'
+    }
   } finally {
     saving.value = false
   }
@@ -138,10 +161,10 @@ async function save(): Promise<void> {
 <template>
   <div class="mt-2">
     <div
-      v-if="loading"
+      v-if="loading && !hasData"
       class="space-y-1.5 rounded-lg border border-default p-2"
       aria-busy="true"
-      aria-label="正在加载成绩单"
+      :aria-label="s('正在加载成绩单')"
     >
       <div
         v-for="n in 4"
@@ -151,24 +174,50 @@ async function save(): Promise<void> {
     </div>
 
     <div
-      v-else-if="error"
+      v-else-if="error && !hasData"
       class="rounded-lg bg-red-50 px-2.5 py-1.5 text-xs text-red-700 dark:bg-red-950/40 dark:text-red-300"
     >
-      <p>{{ error }}</p>
+      <p>{{ s(error) }}</p>
       <button
         type="button"
         class="mt-1 text-primary hover:underline"
         @click="load"
       >
-        重试
+        {{ s('重试') }}
       </button>
     </div>
 
     <template v-else-if="exam">
+      <div
+        class="mb-1 min-h-5 text-xs"
+        role="status"
+        aria-live="polite"
+      >
+        <span
+          v-if="loading"
+          class="text-muted"
+        >{{ s('正在更新数据…') }}</span>
+        <span
+          v-else-if="error"
+          class="text-error"
+        >{{ s('更新失败，保留上次结果：{error}', { error: s(error) }) }}</span>
+        <button
+          v-if="error && !loading"
+          type="button"
+          class="ml-1 text-primary hover:underline"
+          @click="load"
+        >
+          {{ s('重试') }}
+        </button>
+        <span
+          v-if="!scopeMatches"
+          class="ml-1 text-muted"
+        >{{ s('当前显示上次查询结果，新范围加载完成前不可修改。') }}</span>
+      </div>
       <p class="mb-1 text-[11px] text-muted">
         {{ exam.name }} · {{ exam.className ?? '—' }}
         <span v-if="exam.subjectName"> · {{ exam.subjectName }}</span>
-        · 满分 {{ exam.fullScore }} · {{ exam.status === 'draft' ? '草稿' : '已发布' }}
+        · {{ s('满分 {score}', { score: exam.fullScore }) }} · {{ s(exam.status === 'draft' ? '草稿' : '已发布') }}
       </p>
 
       <div
@@ -180,17 +229,24 @@ async function save(): Promise<void> {
           size="xs"
           icon="i-lucide-save"
           :loading="saving"
+          :disabled="!writable"
           @click="save"
         >
-          保存成绩
+          {{ s('保存成绩') }}
         </UButton>
       </div>
 
       <p
-        v-if="notice"
+        v-if="actionError"
+        class="mb-1 text-xs text-error"
+      >
+        {{ s(actionError) }}
+      </p>
+      <p
+        v-if="noticeText"
         class="mb-1 text-[11px] text-emerald-600 dark:text-emerald-400"
       >
-        {{ notice }}
+        {{ noticeText }}
       </p>
 
       <div class="overflow-hidden rounded-lg border border-default">
@@ -212,24 +268,25 @@ async function save(): Promise<void> {
               min="0"
               :max="exam.fullScore"
               step="0.5"
-              :disabled="drafts[row.studentId]!.absent"
+              :disabled="!writable || drafts[row.studentId]!.absent"
               class="h-7 w-20 rounded-md border border-default bg-default px-1.5 text-xs text-highlighted outline-none focus:border-primary disabled:opacity-50"
-              :aria-label="`${row.studentName} 的分数`"
+              :aria-label="s('{name} 的分数', { name: row.studentName })"
             >
             <label class="flex items-center gap-1 text-[11px] text-toned">
               <input
                 v-model="drafts[row.studentId]!.absent"
+                :disabled="!writable"
                 type="checkbox"
                 class="size-3.5 rounded border-default"
               >
-              缺考
+              {{ s('缺考') }}
             </label>
           </template>
           <span
             v-else
             class="text-xs text-toned"
           >
-            {{ row.absent ? '缺考' : row.score ?? '未录入' }}
+            {{ row.absent ? s('缺考') : row.score ?? s('未录入') }}
           </span>
         </div>
       </div>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { createCrudMutation, isCrudOutcomeUnknown } from '~/utils/crudMutation'
 import type { SmsToolTable } from '../../composables/useSmsChat'
 
 /**
@@ -28,9 +29,13 @@ interface LeaveRow {
 const props = defineProps<{
   status?: LeaveStatus
   limit?: number
+  type?: string
+  studentId?: number
 }>()
 
 const { user } = useAuth()
+const requestFetch = useRequestFetch()
+const { s } = useSmsLocale()
 const canApprove = computed(() => {
   const permissions = user.value?.role?.permissions ?? []
   return user.value?.role?.name === 'admin'
@@ -40,8 +45,6 @@ const canApprove = computed(() => {
 })
 
 const rows = ref<LeaveRow[]>([])
-const loading = ref(true)
-const error = ref('')
 const status = ref<LeaveStatus | ''>(props.status ?? '')
 const search = ref('')
 const selected = ref<LeaveRow | null>(null)
@@ -82,28 +85,30 @@ function formatDate(value: string | null): string {
   return value ? value.slice(0, 10) : '—'
 }
 
-async function load(): Promise<void> {
-  loading.value = true
-  error.value = ''
-  try {
-    const data = await $fetch<LeaveRow[]>('/api/modules/sms/leave', {
-      query: { status: status.value || undefined, limit: props.limit ?? 50 }
-    })
-    rows.value = Array.isArray(data) ? data : []
-    if (selected.value) {
-      selected.value = rows.value.find(row => row.id === selected.value?.id) ?? null
-    }
-  } catch (value) {
-    error.value = errorMessage(value)
-    rows.value = []
-  } finally {
-    loading.value = false
+const leaveQuery = () => ({ status: status.value || undefined, type: props.type, studentId: props.studentId, limit: props.limit ?? 50 })
+function fetchLeaves(query = leaveQuery(), signal?: AbortSignal) {
+  return requestFetch<LeaveRow[]>('/api/modules/sms/leave', {
+    query, signal
+  })
+}
+
+function applyLeaves(data: LeaveRow[]) {
+  rows.value = data
+  if (selected.value) {
+    selected.value = rows.value.find(row => row.id === selected.value?.id) ?? null
   }
 }
 
-onMounted(load)
-watch([status, () => props.limit], () => {
-  void load()
+const initial = await useSmsCardData('leave', () => fetchLeaves(), leaveQuery())
+rows.value = initial.data.value ?? []
+const { loading, error, hasData, scopeMatches, canAct, refresh: load } = useSmsCardRefresh(leaveQuery, {
+  request: fetchLeaves, apply: applyLeaves, errorMessage,
+  initialData: !!initial.data.value,
+  initialError: initial.error.value ? errorMessage(initial.error.value) : ''
+})
+
+watch(() => props.status, (value) => {
+  status.value = value ?? ''
 })
 
 const filtered = computed(() => {
@@ -116,19 +121,19 @@ const filtered = computed(() => {
 
 const table = computed<SmsToolTable>(() => ({
   columns: [
-    { key: 'studentName', label: '学生' },
-    { key: 'className', label: '班级' },
-    { key: 'type', label: '类型' },
-    { key: 'startAt', label: '开始' },
-    { key: 'endAt', label: '结束' },
-    { key: 'days', label: '天数', format: 'number' },
-    { key: 'status', label: '状态' },
-    { key: 'reason', label: '事由' }
+    { key: 'studentName', label: s('学生') },
+    { key: 'className', label: s('班级') },
+    { key: 'type', label: s('类型') },
+    { key: 'startAt', label: s('开始') },
+    { key: 'endAt', label: s('结束') },
+    { key: 'days', label: s('天数'), format: 'number' },
+    { key: 'status', label: s('状态') },
+    { key: 'reason', label: s('事由') }
   ],
   rows: filtered.value.map(row => ({
     ...row,
-    type: TYPE_LABELS[row.type] ?? row.type,
-    status: STATUS_LABELS[row.status] ?? row.status
+    type: s(TYPE_LABELS[row.type] ?? row.type),
+    status: s(STATUS_LABELS[row.status] ?? row.status)
   })) as unknown as Array<Record<string, unknown>>,
   total: filtered.value.length
 }))
@@ -140,10 +145,10 @@ function openDetail(row: Record<string, unknown>): void {
 }
 
 async function decide(decision: 'approve' | 'reject'): Promise<void> {
-  if (!selected.value) return
+  if (!selected.value || !canApprove.value || !canAct.value || deciding.value) return
   decideError.value = ''
   if (decision === 'reject') {
-    const comment = window.prompt('请输入驳回原因（必填）', '')
+    const comment = window.prompt(s('请输入驳回原因（必填）'), '')
     if (comment === null) return
     if (!comment.trim()) {
       decideError.value = '驳回必须填写原因'
@@ -156,18 +161,31 @@ async function decide(decision: 'approve' | 'reject'): Promise<void> {
 }
 
 async function submitDecision(decision: 'approve' | 'reject', comment?: string): Promise<void> {
-  if (!selected.value) return
+  if (!selected.value || !canApprove.value || !canAct.value || deciding.value) return
+  const savedScope = JSON.stringify(leaveQuery())
+  const leaveId = selected.value.id
   deciding.value = true
   decideError.value = ''
   try {
-    await $fetch('/api/modules/sms/leave/decide', {
-      method: 'POST',
-      body: { leaveId: selected.value.id, decision, comment }
+    const result = await createCrudMutation().run<{ status: LeaveStatus }>(requestFetch, '/api/modules/sms/leave/decide', {
+      method: 'POST', receipts: false,
+      body: { leaveId, decision, comment }
     })
-    notice.value = decision === 'approve' ? '已同意，考勤已按审批结果更新' : '已驳回'
+    if (savedScope !== JSON.stringify(leaveQuery())) return
+    if (selected.value?.id === leaveId) {
+      selected.value.status = result.status
+      if (result.status === 'pending') notice.value = '本步骤已通过，等待下一步审批。'
+      else notice.value = result.status === 'approved' ? '已同意，考勤已按审批结果更新' : '已驳回'
+    }
     await load()
   } catch (value) {
-    decideError.value = errorMessage(value)
+    if (savedScope !== JSON.stringify(leaveQuery()) || selected.value?.id !== leaveId) return
+    if (!isCrudOutcomeUnknown(value)) {
+      decideError.value = errorMessage(value)
+      return
+    }
+    decideError.value = '审批结果尚未确认，请核对审批任务后再操作。'
+    await load()
   } finally {
     deciding.value = false
   }
@@ -180,28 +198,28 @@ async function submitDecision(decision: 'approve' | 'reject', comment?: string):
       <input
         v-model="search"
         type="search"
-        placeholder="搜索学生姓名或学号"
+        :placeholder="s('搜索学生姓名或学号')"
         class="h-7 min-w-0 flex-1 rounded-md border border-default bg-default px-2 text-xs text-highlighted outline-none focus:border-primary"
       >
       <select
         v-model="status"
         class="h-7 rounded-md border border-default bg-default px-1.5 text-xs text-toned outline-none focus:border-primary"
-        aria-label="请假状态"
+        :aria-label="s('请假状态')"
       >
         <option value="">
-          全部状态
+          {{ s('全部状态') }}
         </option>
         <option value="pending">
-          待审批
+          {{ s('待审批') }}
         </option>
         <option value="approved">
-          已通过
+          {{ s('已通过') }}
         </option>
         <option value="rejected">
-          已驳回
+          {{ s('已驳回') }}
         </option>
         <option value="cancelled">
-          已撤销
+          {{ s('已撤销') }}
         </option>
       </select>
       <UButton
@@ -212,15 +230,15 @@ async function submitDecision(decision: 'approve' | 'reject', comment?: string):
         :loading="loading"
         @click="load"
       >
-        刷新
+        {{ s('刷新') }}
       </UButton>
     </div>
 
     <div
-      v-if="loading"
+      v-if="loading && !hasData"
       class="space-y-1.5 rounded-lg border border-default p-2"
       aria-busy="true"
-      aria-label="正在加载请假列表"
+      :aria-label="s('正在加载请假列表')"
     >
       <div
         v-for="n in 3"
@@ -230,20 +248,46 @@ async function submitDecision(decision: 'approve' | 'reject', comment?: string):
     </div>
 
     <div
-      v-else-if="error"
+      v-else-if="error && !hasData"
       class="rounded-lg bg-red-50 px-2.5 py-1.5 text-xs text-red-700 dark:bg-red-950/40 dark:text-red-300"
     >
-      <p>{{ error }}</p>
+      <p>{{ s(error) }}</p>
       <button
         type="button"
         class="mt-1 text-primary hover:underline"
         @click="load"
       >
-        重试
+        {{ s('重试') }}
       </button>
     </div>
 
     <template v-else>
+      <div
+        class="mb-1 min-h-5 text-xs"
+        role="status"
+        aria-live="polite"
+      >
+        <span
+          v-if="loading"
+          class="text-muted"
+        >{{ s('正在更新数据…') }}</span>
+        <span
+          v-else-if="error"
+          class="text-error"
+        >{{ s('更新失败，保留上次结果：{error}', { error: s(error) }) }}</span>
+        <button
+          v-if="error && !loading"
+          type="button"
+          class="ml-1 text-primary hover:underline"
+          @click="load"
+        >
+          {{ s('重试') }}
+        </button>
+        <span
+          v-if="hasData && !scopeMatches"
+          class="ml-1 text-muted"
+        >{{ s('当前显示上次查询结果，新范围加载完成前不可修改。') }}</span>
+      </div>
       <SmsResultTable
         :table="table"
         link-key="studentName"
@@ -258,26 +302,26 @@ async function submitDecision(decision: 'approve' | 'reject', comment?: string):
         <div class="flex items-start justify-between gap-2">
           <div>
             <p class="font-medium text-highlighted">
-              {{ selected.studentName ?? `学生 #${selected.studentId}` }}
-              <span class="text-muted">· {{ selected.className ?? '未分班' }}</span>
+              {{ selected.studentName ?? s('学生 #{id}', { id: selected.studentId }) }}
+              <span class="text-muted">· {{ selected.className ?? s('未分班') }}</span>
             </p>
             <p class="mt-0.5 text-muted">
-              {{ TYPE_LABELS[selected.type] ?? selected.type }}
-              · {{ formatDate(selected.startAt) }} 至 {{ formatDate(selected.endAt) }}
-              · {{ selected.days }} 天
-              · {{ STATUS_LABELS[selected.status] }}
+              {{ s(TYPE_LABELS[selected.type] ?? selected.type) }}
+              · {{ s('{start} 至 {end}', { start: formatDate(selected.startAt), end: formatDate(selected.endAt) }) }}
+              · {{ s('{days} 天', { days: selected.days }) }}
+              · {{ s(STATUS_LABELS[selected.status]) }}
             </p>
             <p
               v-if="selected.reason"
               class="mt-1 text-toned"
             >
-              事由：{{ selected.reason }}
+              {{ s('事由：{reason}', { reason: selected.reason }) }}
             </p>
             <p
               v-if="selected.decisionNote"
               class="mt-1 text-toned"
             >
-              审批意见：{{ selected.decisionNote }}
+              {{ s('审批意见：{note}', { note: selected.decisionNote }) }}
             </p>
           </div>
           <UButton
@@ -285,7 +329,7 @@ async function submitDecision(decision: 'approve' | 'reject', comment?: string):
             variant="ghost"
             size="xs"
             icon="i-lucide-x"
-            aria-label="关闭详情"
+            :aria-label="s('关闭详情')"
             @click="selected = null"
           />
         </div>
@@ -294,13 +338,13 @@ async function submitDecision(decision: 'approve' | 'reject', comment?: string):
           v-if="notice"
           class="mt-1.5 text-emerald-600 dark:text-emerald-400"
         >
-          {{ notice }}
+          {{ s(notice) }}
         </p>
         <p
           v-if="decideError"
           class="mt-1.5 text-red-600 dark:text-red-400"
         >
-          {{ decideError }}
+          {{ s(decideError) }}
         </p>
 
         <div
@@ -311,18 +355,19 @@ async function submitDecision(decision: 'approve' | 'reject', comment?: string):
             color="primary"
             size="xs"
             :loading="deciding"
+            :disabled="!canAct || deciding"
             @click="decide('approve')"
           >
-            同意
+            {{ s('同意') }}
           </UButton>
           <UButton
             color="error"
             variant="soft"
             size="xs"
-            :disabled="deciding"
+            :disabled="!canAct || deciding"
             @click="decide('reject')"
           >
-            驳回
+            {{ s('驳回') }}
           </UButton>
         </div>
       </div>

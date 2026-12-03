@@ -1139,5 +1139,167 @@ export const smsMigrations: ModuleMigration[] = [
         ALTER TABLE sms_refunds ADD COLUMN IF NOT EXISTS settlement varchar(20);
       `)
     }
+  },
+  {
+    id: 'sms:027-person-profiles',
+    checksum: '1',
+    async up(executor) {
+      const client = executor as SqlExecutor
+      await client.query(`
+        ALTER TABLE sms_students
+          ADD COLUMN IF NOT EXISTS english_name varchar(160),
+          ADD COLUMN IF NOT EXISTS chinese_name varchar(120),
+          ADD COLUMN IF NOT EXISTS preferred_name varchar(120),
+          ADD COLUMN IF NOT EXISTS gender varchar(10),
+          ADD COLUMN IF NOT EXISTS class_number integer,
+          ADD COLUMN IF NOT EXISTS house varchar(120),
+          ADD COLUMN IF NOT EXISTS house_colour varchar(40),
+          ADD COLUMN IF NOT EXISTS remarks text,
+          ADD COLUMN IF NOT EXISTS avatar_path varchar(500),
+          ADD COLUMN IF NOT EXISTS source_data jsonb;
+        ALTER TABLE sms_teachers
+          ADD COLUMN IF NOT EXISTS english_name varchar(160),
+          ADD COLUMN IF NOT EXISTS chinese_name varchar(120),
+          ADD COLUMN IF NOT EXISTS prefix varchar(20),
+          ADD COLUMN IF NOT EXISTS division varchar(160),
+          ADD COLUMN IF NOT EXISTS job_title text,
+          ADD COLUMN IF NOT EXISTS email varchar(500),
+          ADD COLUMN IF NOT EXISTS class_label varchar(120),
+          ADD COLUMN IF NOT EXISTS avatar_path varchar(500),
+          ADD COLUMN IF NOT EXISTS source_data jsonb;
+        ALTER TABLE sms_classes
+          ADD COLUMN IF NOT EXISTS homeroom varchar(80),
+          ADD COLUMN IF NOT EXISTS class_teacher_names text,
+          ADD COLUMN IF NOT EXISTS source_data jsonb;
+      `)
+    }
+  },
+  {
+    id: 'sms:028-record-edit-versions',
+    checksum: '1',
+    async up(executor) {
+      const client = executor as SqlExecutor
+      await client.query(`
+        CREATE OR REPLACE FUNCTION sms_stamp_record_edit() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          NEW.updated_at := greatest(date_trunc('milliseconds', clock_timestamp()), OLD.updated_at + interval '1 millisecond');
+          RETURN NEW;
+        END;
+        $$;
+      `)
+      for (const table of ['sms_students', 'sms_teachers', 'sms_classes']) {
+        await client.query(`
+          ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS updated_at timestamptz(3) NOT NULL DEFAULT now();
+          CREATE OR REPLACE TRIGGER sms_stamp_edit BEFORE UPDATE ON ${table}
+          FOR EACH ROW EXECUTE FUNCTION sms_stamp_record_edit();
+        `)
+      }
+    }
+  },
+  {
+    id: 'sms:029-school-schedules',
+    checksum: '1',
+    async up(executor) {
+      await (executor as SqlExecutor).query(`CREATE TABLE IF NOT EXISTS sms_schedule_records (
+          id serial PRIMARY KEY, organization_id integer NOT NULL, collection text NOT NULL,
+          kind text NOT NULL, division text NOT NULL, owner text NOT NULL, detail text NOT NULL,
+          weekday integer, period text, time text, start_date date, end_date date,
+          source_file text NOT NULL, source_page integer NOT NULL, class_code text,
+          class_id integer, teacher_user_id integer, search_text text NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS sms_schedule_search_idx ON sms_schedule_records(organization_id, kind, owner);`)
+    }
+  },
+  {
+    id: 'sms:030-class-references',
+    checksum: '1',
+    async up(executor) {
+      await (executor as SqlExecutor).query(`
+        ALTER TABLE sms_classes
+          ADD COLUMN active_class_key integer GENERATED ALWAYS AS
+            (CASE WHEN deleted_at IS NULL THEN id END) STORED,
+          ADD CONSTRAINT sms_classes_org_id_key UNIQUE (organization_id, id),
+          ADD CONSTRAINT sms_classes_active_key UNIQUE (organization_id, active_class_key);
+        ALTER TABLE sms_students
+          ADD COLUMN active_class_key integer GENERATED ALWAYS AS
+            (CASE WHEN deleted_at IS NULL THEN class_id END) STORED,
+          ADD CONSTRAINT sms_student_class_fk FOREIGN KEY (organization_id, class_id)
+            REFERENCES sms_classes (organization_id, id),
+          ADD CONSTRAINT sms_student_active_class_fk FOREIGN KEY (organization_id, active_class_key)
+            REFERENCES sms_classes (organization_id, active_class_key);
+        ALTER TABLE sms_schedule_records
+          ADD CONSTRAINT sms_schedule_class_fk FOREIGN KEY (organization_id, class_id)
+            REFERENCES sms_classes (organization_id, id);
+      `)
+    }
+  },
+  {
+    id: 'sms:031-teacher-timetable-editions',
+    checksum: '1',
+    async up(executor) {
+      await (executor as SqlExecutor).query(`
+        ALTER TABLE sms_schedule_records ADD COLUMN edition_date date, ADD COLUMN school_year_end date;
+        UPDATE sms_schedule_records
+          SET edition_date = CASE source_file
+            WHEN '2627 SD TIMETABLE FOR EACH TEACHER 18 AUG 1600.docx' THEN DATE '2026-08-18'
+            WHEN '2627 SD TIMETABLE FOR EACH TEACHER 11 Sep.pdf' THEN DATE '2026-09-11' END,
+            school_year_end = DATE '2027-08-31'
+          WHERE collection = 'minxin-2026-2027-archive-20261126' AND kind IN ('previous','teacher')
+            AND source_file IN ('2627 SD TIMETABLE FOR EACH TEACHER 18 AUG 1600.docx','2627 SD TIMETABLE FOR EACH TEACHER 11 Sep.pdf');
+        CREATE INDEX sms_timetable_editions_idx ON sms_schedule_records
+          (organization_id, division, edition_date DESC) WHERE kind IN ('previous','teacher');
+      `)
+    }
+  },
+  {
+    id: 'sms:032-department-contacts',
+    checksum: '1',
+    async up(executor) {
+      await (executor as SqlExecutor).query(`
+        CREATE TABLE sms_department_contacts (
+          id serial PRIMARY KEY, organization_id integer NOT NULL, tenant_id integer,
+          english_name text NOT NULL, chinese_name text, phone text, email text,
+          source_file text, source_page integer, source_row integer,
+          deleted_at timestamptz, created_at timestamptz NOT NULL DEFAULT now()
+        );
+        CREATE UNIQUE INDEX sms_dept_source_idx ON sms_department_contacts
+          (organization_id, source_file, source_page, source_row);
+      `)
+    }
+  },
+  {
+    id: 'sms:033-award-records',
+    checksum: '1',
+    async up(executor) {
+      await (executor as SqlExecutor).query(`
+        CREATE TABLE sms_student_awards (
+          id serial PRIMARY KEY,
+          card_number text NOT NULL CHECK (card_number ~ '^202[0-9]{5}$'),
+          class_name text,
+          chinese_name text,
+          english_name text,
+          teacher text,
+          competition text NOT NULL,
+          award text NOT NULL,
+          organiser text,
+          result_date date,
+          certificate text,
+          remarks text,
+          organization_id integer NOT NULL, tenant_id integer, deleted_at timestamptz, updated_at timestamptz NOT NULL DEFAULT now()
+        );
+        CREATE INDEX sms_student_awards_org_idx ON sms_student_awards(organization_id, id);
+        ALTER SEQUENCE sms_student_awards_id_seq RESTART WITH 169;
+        CREATE TABLE sms_school_trophies (
+          id serial PRIMARY KEY,
+          trophy text NOT NULL,
+          ranking text,
+          award_date date,
+          photo text,
+          location text,
+          organization_id integer NOT NULL, tenant_id integer, deleted_at timestamptz, updated_at timestamptz NOT NULL DEFAULT now()
+        );
+        CREATE INDEX sms_school_trophies_org_idx ON sms_school_trophies(organization_id, id);
+      `)
+    }
   }
 ]

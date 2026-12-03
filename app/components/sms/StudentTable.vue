@@ -3,6 +3,8 @@ import type { SmsRecordField, SmsRecordFieldOption } from '../../composables/use
 import type { SmsToolTable } from '../../composables/useSmsChat'
 import { exportSmsRowsCsv } from '../../composables/useSmsRecord'
 
+const { s, dateLocale } = useSmsLocale()
+
 /**
  * Chat component `sms.student-table`.
  *
@@ -15,14 +17,21 @@ interface StudentRow {
   name: string
   studentNo: string
   classId: number | null
+  className?: string | null
+  englishName?: string | null
 }
 
 const props = defineProps<{
   query?: string
   limit?: number
+  classId?: number
+  studentId?: number
+  cursor?: number
 }>()
 
 const { can } = useSmsPermission()
+const requestFetch = useRequestFetch()
+const localePath = useLocalePath()
 const canEdit = computed(() => can('students', 'update'))
 
 const students = ref<StudentRow[]>([])
@@ -35,8 +44,9 @@ const page = ref(1)
 const selectedIds = ref<Set<string>>(new Set())
 const classes = ref<Array<{ id: number, name: string }>>([])
 const classesLoaded = ref(false)
+const initialEdit = ref(false)
 
-const pageSize = computed(() => Math.min(Math.max(props.limit ?? 10, 5), 100))
+const pageSize = computed(() => Math.min(Math.max(props.limit ?? 10, 1), 100))
 
 function statusOf(value: unknown): number | undefined {
   if (!value || typeof value !== 'object') return undefined
@@ -59,29 +69,52 @@ function errorMessage(value: unknown): string {
   return '加载学生失败'
 }
 
-async function load(): Promise<void> {
+function queryScope() {
+  return {
+    q: search.value.trim(), classId: props.classId, studentId: props.studentId, cursor: props.cursor,
+    limit: Math.min(Math.max(props.limit ?? 50, 1), 200)
+  }
+}
+function fetchStudents(query = queryScope()) {
+  return requestFetch<StudentRow[]>('/api/modules/sms/students', {
+    query
+  })
+}
+
+let requestRevision = 0
+async function load(keepPage = false): Promise<void> {
+  const revision = ++requestRevision
+  const query = queryScope()
+  const isCurrent = () => revision === requestRevision && JSON.stringify(query) === JSON.stringify(queryScope())
   loading.value = true
   error.value = ''
   try {
-    const rows = await $fetch<StudentRow[]>('/api/modules/sms/students', {
-      query: { q: search.value.trim() }
-    })
+    const rows = await fetchStudents(query)
+    if (!isCurrent()) return
     students.value = Array.isArray(rows) ? rows : []
-    page.value = 1
-    selectedIds.value = new Set()
+    if (!keepPage) page.value = 1
+    selectedIds.value = keepPage
+      ? new Set(students.value.filter(row => selectedIds.value.has(String(row.id))).map(row => String(row.id)))
+      : new Set()
   } catch (value) {
-    error.value = errorMessage(value)
-    students.value = []
+    if (isCurrent()) error.value = errorMessage(value)
   } finally {
-    loading.value = false
+    if (revision === requestRevision) loading.value = false
   }
 }
 
-onMounted(load)
+const initial = await useSmsCardData('students', fetchStudents, {
+  q: search.value.trim(), classId: props.classId, studentId: props.studentId, cursor: props.cursor,
+  limit: Math.min(Math.max(props.limit ?? 50, 1), 200)
+})
+students.value = initial.data.value ?? []
+error.value = initial.error.value ? errorMessage(initial.error.value) : ''
+loading.value = false
+
 watch(() => props.query, (value) => {
   search.value = value ?? ''
-  void load()
 })
+watch(() => [props.classId, props.studentId, props.cursor, props.limit], () => void load())
 
 let searchTimer: ReturnType<typeof setTimeout> | undefined
 watch(search, () => {
@@ -91,6 +124,7 @@ watch(search, () => {
   }, 300)
 })
 onBeforeUnmount(() => {
+  requestRevision++
   if (searchTimer) clearTimeout(searchTimer)
 })
 
@@ -99,7 +133,7 @@ const sorted = computed(() => {
   rows.sort((a, b) => {
     const left = String(a[sortKey.value] ?? '')
     const right = String(b[sortKey.value] ?? '')
-    const result = left.localeCompare(right, 'zh-CN')
+    const result = left.localeCompare(right, dateLocale.value)
     return sortAsc.value ? result : -result
   })
   return rows
@@ -115,9 +149,10 @@ watch([pageSize, total], () => {
 
 const table = computed<SmsToolTable>(() => ({
   columns: [
-    { key: 'name', label: '姓名' },
-    { key: 'studentNo', label: '学号' },
-    { key: 'classId', label: '班级 ID', format: 'number' }
+    { key: 'name', label: s('姓名') },
+    { key: 'englishName', label: s('英文姓名') },
+    { key: 'studentNo', label: s('学号') },
+    { key: 'className', label: s('班级') }
   ],
   rows: paged.value as unknown as Array<Record<string, unknown>>,
   total: total.value
@@ -142,16 +177,20 @@ function exportSelected(): void {
 }
 
 /** Class names are only needed for the dialog; missing permission falls back to IDs. */
+let classesLoading = false
 async function ensureClasses(): Promise<void> {
-  if (!canEdit.value || classesLoaded.value) return
+  if (!canEdit.value || classesLoaded.value || classesLoading) return
+  classesLoading = true
   try {
-    const response = await $fetch<{ items: Array<{ id: number, name: string }> }>('/api/dashboard/data/classes', {
+    const response = await requestFetch<{ items: Array<{ id: number, name: string }> }>('/api/dashboard/data/classes', {
       query: { pageSize: 100 }
     })
     classes.value = (response.items ?? []).map(item => ({ id: Number(item.id), name: String(item.name) }))
     classesLoaded.value = true
   } catch {
     // Keep ID-only display when the viewer cannot read classes.
+  } finally {
+    classesLoading = false
   }
 }
 
@@ -161,47 +200,58 @@ const {
   detailLoading,
   detailError,
   saving,
+  unconfirmed,
   open: openRecord,
+  retryDetail,
   save: saveRecord
 } = useChatRecord({
   table: 'students',
   fallbackError: '加载学生详情失败',
-  onSaved: (item) => {
-    const index = students.value.findIndex(row => String(row.id) === String(item.id))
-    if (index < 0) return
-    students.value[index] = {
-      ...students.value[index]!,
-      name: String(item.name ?? ''),
-      studentNo: String(item.studentNo ?? ''),
-      classId: typeof item.classId === 'number' ? item.classId : null
+  onSaved: (item, id) => {
+    const row = students.value.find(row => row.id === id)
+    if (!item || (props.classId && item.classId !== props.classId)) {
+      students.value = students.value.filter(row => row.id !== id)
+    } else if (row) {
+      const classId = typeof item.classId === 'number' ? item.classId : null
+      row.className = classes.value.find(option => option.id === classId)?.name ?? (classId === row.classId ? row.className : null)
+      Object.assign(row, { name: item.name, englishName: item.englishName, studentNo: item.studentNo, classId })
     }
+    void load(true)
   }
 })
 
 const classOptions = computed<SmsRecordFieldOption[]>(() => {
-  const options: SmsRecordFieldOption[] = [{ label: '未分班', value: null }]
+  const options: SmsRecordFieldOption[] = [{ label: s('未分班'), value: null }]
   const current = selected.value?.classId
   if (typeof current === 'number' && !classes.value.some(item => item.id === current)) {
-    options.push({ label: `班级 #${current}`, value: current })
+    options.push({ label: s('班级 #{id}', { id: current }), value: current })
   }
   for (const item of classes.value) options.push({ label: item.name, value: item.id })
   return options
 })
 
 const detailFields = computed<SmsRecordField[]>(() => [
-  { key: 'name', label: '姓名', required: true },
-  { key: 'studentNo', label: '学号', required: true },
-  { key: 'classId', label: '班级', type: 'select', options: classOptions.value },
-  { key: 'userId', label: '用户 ID', type: 'number', editable: false, mask: true }
+  { key: 'name', label: s('姓名'), required: true },
+  { key: 'englishName', label: s('英文姓名') },
+  { key: 'preferredName', label: s('常用姓名') },
+  { key: 'studentNo', label: s('学号'), required: true },
+  { key: 'classId', label: s('班级'), type: 'select', options: classOptions.value },
+  { key: 'userId', label: s('用户 ID'), type: 'number', editable: false, mask: true }
 ])
 
-function openDetail(row: StudentRow): void {
+function openDetail(row: StudentRow, edit = false): void {
+  initialEdit.value = edit && canEdit.value
   void ensureClasses()
   void openRecord(row.id)
 }
 
+const profile = useSmsProfile()
 function handleRowClick(row: Record<string, unknown>): void {
-  openDetail(row as unknown as StudentRow)
+  void profile.open('students', Number(row.id), canEdit.value ? () => handleRowEdit(row) : undefined)
+}
+
+function handleRowEdit(row: Record<string, unknown>): void {
+  if (canEdit.value) openDetail(row as unknown as StudentRow, true)
 }
 </script>
 
@@ -211,19 +261,19 @@ function handleRowClick(row: Record<string, unknown>): void {
       <input
         v-model="search"
         type="search"
-        placeholder="搜索姓名或学号"
+        :placeholder="s('搜索姓名或学号')"
         class="h-7 min-w-0 flex-1 rounded-md border border-default bg-default px-2 text-xs text-highlighted outline-none focus:border-primary"
       >
       <select
         v-model="sortKey"
         class="h-7 rounded-md border border-default bg-default px-1.5 text-xs text-toned outline-none focus:border-primary"
-        aria-label="排序字段"
+        :aria-label="s('排序字段')"
       >
         <option value="name">
-          按姓名
+          {{ s('按姓名') }}
         </option>
         <option value="studentNo">
-          按学号
+          {{ s('按学号') }}
         </option>
       </select>
       <UButton
@@ -231,7 +281,7 @@ function handleRowClick(row: Record<string, unknown>): void {
         variant="ghost"
         size="xs"
         :icon="sortAsc ? 'i-lucide-arrow-up-a-z' : 'i-lucide-arrow-down-z-a'"
-        :aria-label="sortAsc ? '升序' : '降序'"
+        :aria-label="sortAsc ? s('升序') : s('降序')"
         @click="sortAsc = !sortAsc"
       />
       <UButton
@@ -242,15 +292,15 @@ function handleRowClick(row: Record<string, unknown>): void {
         icon="i-lucide-file-down"
         @click="exportSelected"
       >
-        导出 {{ selectedRows.length }}
+        {{ s('导出') }} {{ selectedRows.length }}
       </UButton>
     </div>
 
     <div
-      v-if="loading"
+      v-if="loading && students.length === 0"
       class="space-y-1.5 rounded-lg border border-default p-2"
       aria-busy="true"
-      aria-label="正在加载学生"
+      :aria-label="s('正在加载学生')"
     >
       <div
         v-for="n in 3"
@@ -260,75 +310,82 @@ function handleRowClick(row: Record<string, unknown>): void {
     </div>
 
     <div
-      v-else-if="error"
+      v-else-if="error && students.length === 0"
       class="rounded-lg bg-red-50 px-2.5 py-1.5 text-xs text-red-700 dark:bg-red-950/40 dark:text-red-300"
     >
-      <p>{{ error }}</p>
+      <p>{{ s(error) }}</p>
       <div class="mt-1 flex gap-2">
         <button
           type="button"
           class="text-primary hover:underline"
-          @click="load"
+          @click="load()"
         >
-          重试
+          {{ s('重试') }}
         </button>
         <NuxtLink
-          to="/dashboard/students"
+          :to="localePath('/sms/students')"
           class="text-primary hover:underline"
         >
-          在 Apps 中打开
+          {{ s('在 Apps 中打开') }}
         </NuxtLink>
       </div>
     </div>
 
     <template v-else>
-      <SmsResultTable
+      <p
+        v-if="error"
+        role="alert"
+        class="mb-2 text-xs text-error"
+      >
+        {{ s(error) }}
+      </p>
+      <SmsInteractiveTable
         :table="table"
+        :title="s('学生名单')"
         link-key="name"
         row-clickable
         selectable
+        :can-edit="canEdit"
         :selected="selectedIds"
+        :page="page"
+        :page-count="pageCount"
+        :loading="loading"
+        :result-label="s('本次结果')"
         @row-click="handleRowClick"
+        @row-edit="handleRowEdit"
         @toggle-row="toggleRow"
+        @page-change="page = $event"
+        @refresh="load"
       />
-      <div
-        v-if="pageCount > 1"
-        class="mt-1.5 flex items-center justify-between text-[11px] text-muted"
+      <p
+        v-if="students.length >= Math.min(Math.max(limit ?? 50, 1), 200)"
+        class="mt-2 text-xs text-muted"
       >
-        <span>第 {{ page }} / {{ pageCount }} 页 · 共 {{ total }} 条</span>
-        <div class="flex gap-1">
-          <UButton
-            color="neutral"
-            variant="ghost"
-            size="xs"
-            :disabled="page <= 1"
-            @click="page -= 1"
-          >
-            上一页
-          </UButton>
-          <UButton
-            color="neutral"
-            variant="ghost"
-            size="xs"
-            :disabled="page >= pageCount"
-            @click="page += 1"
-          >
-            下一页
-          </UButton>
-        </div>
-      </div>
+        {{ s('当前已达到本次查询上限，可继续搜索，或到学生管理查看完整名单。') }}
+        <NuxtLink
+          :to="localePath('/sms/students')"
+          class="text-primary hover:underline"
+        >{{ s('打开学生管理') }}</NuxtLink>
+      </p>
     </template>
 
     <SmsRecordDialog
       v-model:open="dialogOpen"
-      :title="`学生详情 · ${selected?.name ?? ''}`"
+      :title="s('学生详情 · {name}', { name: selected?.name ?? '' })"
       :record="selected"
       :fields="detailFields"
       :loading="detailLoading"
       :can-edit="canEdit"
+      :initial-edit="initialEdit"
       :saving="saving"
-      :error="detailError"
+      :unconfirmed="unconfirmed"
+      :error="s(detailError)"
       @save="saveRecord"
-    />
+      @retry="retryDetail"
+    >
+      <template v-if="can('awards', 'read') && selected?.id" #detail-after>
+        <SmsStudentAwardList :key="String(selected.id)" :student-id="Number(selected.id)" />
+      </template>
+    </SmsRecordDialog>
   </div>
 </template>

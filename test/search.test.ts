@@ -51,6 +51,12 @@ describe('学籍异动状态机', () => {
     expect(() => assertMovementTransition('active', 'transfer_in')).toThrow()
     expect(() => assertMovementTransition('suspended', 'graduate')).toThrow()
   })
+
+  it('导入的退学状态不能按在读学生办理异动', () => {
+    expect(() => assertMovementTransition('withdrawn', 'suspend')).toThrow()
+    expect(() => assertMovementTransition('withdrawn', 'graduate')).toThrow()
+    expect(() => assertMovementTransition('withdrawn', 'transfer_out')).toThrow()
+  })
 })
 
 describe('全局搜索', () => {

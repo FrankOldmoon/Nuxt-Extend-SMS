@@ -4,12 +4,23 @@ import { computed, ref, watch } from 'vue'
 import { mount } from '@vue/test-utils'
 import RecordDialog from '../app/components/sms/RecordDialog.vue'
 import { validateForm } from '../../../app/composables/useFormValidation'
+import { smsTranslate } from '../app/utils/smsLocale'
+
+// The dialog supplies the form's props and handles its events. Avoid loading
+// the rich editor when Nuxt resolves the form before mount applies the stub.
+vi.mock('../../../app/components/dashboard/crud/form.vue', () => ({
+  default: { name: 'DashboardCrudForm', template: '<div />' }
+}))
+vi.mock('../app/composables/useSmsLocale', () => ({
+  useSmsLocale: () => ({ s: (message: string, params?: Record<string, unknown>) => smsTranslate('zh-CN', message, params) })
+}))
 
 beforeEach(() => {
   vi.stubGlobal('ref', ref)
   vi.stubGlobal('computed', computed)
   vi.stubGlobal('watch', watch)
   vi.stubGlobal('validateForm', validateForm)
+  vi.stubGlobal('useSmsLocale', () => ({ s: (message: string, params?: Record<string, unknown>) => smsTranslate('zh-CN', message, params) }))
 })
 afterEach(() => vi.unstubAllGlobals())
 
@@ -56,6 +67,22 @@ describe('SMS dialog with shared form', () => {
     await wrapper.findAll('button').find(b => b.text() === '保存')!.trigger('click')
     expect(wrapper.emitted('save')).toBeUndefined()
     expect(form.props('errors')).toHaveProperty('name')
+    wrapper.unmount()
+  })
+
+  it('clears optional text and numeric values while keeping protected fields out of the payload', async () => {
+    const wrapper = dialog()
+    await wrapper.setProps({ fields: [
+      { key: 'name', label: '姓名', required: true },
+      { key: 'nickname', label: '常用名' },
+      { key: 'score', label: '成绩', type: 'number' },
+      { key: 'userId', label: '用户', editable: false }
+    ], record: { name: '测试', nickname: '旧名', score: 88, userId: 123456 } })
+    await wrapper.findAll('button').find(button => button.text() === '编辑')!.trigger('click')
+    const form = wrapper.findComponent({ name: 'DashboardCrudForm' })
+    form.vm.$emit('update:modelValue', { name: '测试', nickname: '', score: '', userId: 999 })
+    await wrapper.findAll('button').find(button => button.text() === '保存')!.trigger('click')
+    expect(wrapper.emitted('save')?.[0]?.[0]).toEqual({ name: '测试', nickname: null, score: null })
     wrapper.unmount()
   })
 })

@@ -152,13 +152,15 @@ export async function assignTeacher(actor: SmsActor, input: AssignTeacherInput) 
 }
 
 /** Teachers visible to the actor: admins see all, teachers see themselves. */
-export async function listTeachers(actor: SmsActor, options: { query?: string, limit?: number } = {}) {
+export async function listTeachers(actor: SmsActor, options: { query?: string, limit?: number, teacherId?: number, userId?: number } = {}) {
   const organizationId = requireSmsOrganization(actor)
   const conditions = [
     eq(smsTeachers.organizationId, organizationId),
     isNull(smsTeachers.deletedAt)
   ]
   if (!isSmsAdmin(actor)) conditions.push(eq(smsTeachers.userId, actor.userId))
+  if (options.teacherId !== undefined) conditions.push(eq(smsTeachers.id, positiveId(options.teacherId, 'teacherId')))
+  if (options.userId !== undefined) conditions.push(eq(smsTeachers.userId, positiveId(options.userId, 'userId')))
 
   const clean = options.query?.trim()
   if (clean) {
@@ -173,6 +175,8 @@ export async function listTeachers(actor: SmsActor, options: { query?: string, l
     id: smsTeachers.id,
     userId: smsTeachers.userId,
     name: smsTeachers.name,
+    englishName: smsTeachers.englishName,
+    avatarPath: smsTeachers.avatarPath,
     employeeNo: smsTeachers.employeeNo
   }).from(smsTeachers)
     .where(and(...conditions))

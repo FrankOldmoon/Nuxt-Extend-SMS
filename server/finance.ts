@@ -18,7 +18,7 @@ import {
   smsStudents,
   smsTerms
 } from './database/schema'
-import { canUseSms, isSmsAdmin, requireSmsOrganization, type SmsActor } from './context'
+import { hasSmsRole, canUseSms, isSmsAdmin, requireSmsOrganization, type SmsActor } from './context'
 import { getStudent } from './students'
 import { guardianStudentIds } from './guardians'
 import { assertTermInContext } from './academics'
@@ -165,7 +165,7 @@ export function canApproveRefund(actor: SmsActor): boolean {
  * the organization. `null` means no student restriction.
  */
 async function visibleStudentIds(actor: SmsActor, organizationId: number): Promise<number[] | null> {
-  if (actor.roleName === 'student') {
+  if (hasSmsRole(actor.roleName, 'student')) {
     const [row] = await db.select({ id: smsStudents.id }).from(smsStudents)
       .where(and(
         eq(smsStudents.organizationId, organizationId),
@@ -175,7 +175,7 @@ async function visibleStudentIds(actor: SmsActor, organizationId: number): Promi
       .limit(1)
     return row ? [row.id] : []
   }
-  if (actor.roleName === 'guardian') return await guardianStudentIds(actor)
+  if (hasSmsRole(actor.roleName, 'guardian')) return await guardianStudentIds(actor)
   return null
 }
 

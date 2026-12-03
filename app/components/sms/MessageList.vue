@@ -8,6 +8,10 @@ import type {
   SmsResultUi
 } from '../../composables/useSmsChat'
 import { buildSmsChatComponentMap } from '../../composables/useSmsChatComponents'
+import { localizeSmsForm } from '../../utils/localizeSmsForm'
+
+const { s } = useSmsLocale()
+const localePath = useLocalePath()
 
 /**
  * Component ids are derived from the module's own component filenames and
@@ -15,7 +19,7 @@ import { buildSmsChatComponentMap } from '../../composables/useSmsChatComponents
  * component does not require touching a hand-maintained map.
  */
 const chatComponents = buildSmsChatComponentMap()
-const { byId: componentCatalog, loaded: catalogLoaded } = useAgentComponents()
+const { byId: componentCatalog, loaded: catalogLoaded, ready: catalogReady } = useAgentComponents({ server: true })
 
 const props = defineProps<{
   messages: SmsChatMessage[]
@@ -48,6 +52,8 @@ function asComponent(ui?: SmsChatUi): SmsComponentUi | null {
 
 const isPendingForm = (ui?: SmsChatUi) => asForm(ui)?.draftId === props.pendingFormId
 const isPendingApproval = (ui?: SmsChatUi) => asApproval(ui)?.batchId === props.pendingApprovalBatch
+
+await catalogReady
 </script>
 
 <template>
@@ -80,13 +86,20 @@ const isPendingApproval = (ui?: SmsChatUi) => asApproval(ui)?.batchId === props.
           v-for="call in message.toolCalls ?? []"
           :key="call.id"
           :card="call"
-          :hide-table="!!asComponent(message.ui)"
+          :hide-table="asComponent(message.ui)?.sourceToolCallId === call.id && !!componentCatalog[asComponent(message.ui)!.component] && !!chatComponents[asComponent(message.ui)!.component]"
         />
 
         <template v-if="asForm(message.ui)">
+          <SmsAwardDraftCard
+            v-if="isPendingForm(message.ui) && asForm(message.ui)!.capabilityId === 'sms.awards.register'"
+            :key="asForm(message.ui)!.draftId" :draft="asForm(message.ui)!" :submitting="submitting"
+            @submit="emit('submitDraft', asForm(message.ui)!.draftId, $event)"
+            @cancel="emit('cancelDraft', asForm(message.ui)!.draftId)"
+          />
           <ChatFormCard
-            v-if="isPendingForm(message.ui)"
-            :schema="asForm(message.ui)!.form"
+            v-else-if="isPendingForm(message.ui)"
+            :key="asForm(message.ui)!.draftId"
+            :schema="localizeSmsForm(asForm(message.ui)!.form, s)"
             :initial="asForm(message.ui)!.initial"
             :preview="asForm(message.ui)!.preview"
             :submitting="submitting"
@@ -97,7 +110,7 @@ const isPendingApproval = (ui?: SmsChatUi) => asApproval(ui)?.batchId === props.
             v-else
             class="mt-2 text-[11px] text-muted"
           >
-            表单已处理。
+            {{ s('表单已处理。') }}
           </p>
         </template>
 
@@ -112,7 +125,7 @@ const isPendingApproval = (ui?: SmsChatUi) => asApproval(ui)?.batchId === props.
             v-else
             class="mt-2 text-[11px] text-muted"
           >
-            审批已处理。
+            {{ s('审批已处理。') }}
           </p>
         </template>
 
@@ -126,11 +139,15 @@ const isPendingApproval = (ui?: SmsChatUi) => asApproval(ui)?.batchId === props.
           />
           <div class="min-w-0">
             <p class="font-medium">
-              {{ asResult(message.ui)!.title }}
+              {{ s(asResult(message.ui)!.title) }}
             </p>
             <p class="mt-0.5 break-words">
               {{ asResult(message.ui)!.summary }}
             </p>
+            <NuxtLink v-if="asResult(message.ui)!.capabilityId === 'sms.awards.register' && asResult(message.ui)!.recordId"
+                      class="underline" :to="{ path: localePath('/sms/awards'), query: { record: asResult(message.ui)!.recordId, table: (message.toolCalls?.[0]?.arguments as { table?: string })?.table } }">
+              {{ s('查看获奖记录') }}
+            </NuxtLink>
           </div>
         </div>
 

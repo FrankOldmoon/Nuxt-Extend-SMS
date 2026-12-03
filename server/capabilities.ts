@@ -5,6 +5,9 @@
  * form + preview and are only executed after the user confirms the draft
  * (Phase 2/3 of the chat plan).
  */
+import { searchSchedules } from './schedules'
+import { awardRegistration } from './awardRegistration'
+import { studentAwardSearch } from './studentAwardSearch'
 import { createError } from 'h3'
 import type { CapabilityDefinition, PreviewResult } from '../../../server/sdk'
 import { canUseSms, isSmsAdmin, type SmsActor } from './context'
@@ -220,7 +223,7 @@ const write = (actor: SmsActor, action: 'create' | 'update' | 'delete', resource
 const studentSearch: Capability = {
   id: 'sms.students.search',
   title: '查询学生',
-  description: '按姓名或学号搜索当前用户可见的学生（受班级/监护人数据范围限制）',
+  description: '按姓名、学号或班级搜索当前用户可见的学生。班级可用简称或全称，例如 7I、七年级I班。',
   resource: 'students',
   moduleId: 'sms',
   operation: 'query',
@@ -233,7 +236,9 @@ const studentSearch: Capability = {
   inputJsonSchema: {
     type: 'object',
     properties: {
-      query: { type: 'string', description: '姓名或学号片段' },
+      query: { type: 'string', description: '姓名或学号片段，或完整班级简称/全称' },
+      classId: { type: 'integer', minimum: 1, description: '精确班级 ID' },
+      studentId: { type: 'integer', minimum: 1, description: '精确学生 ID' },
       limit: { type: 'integer', minimum: 1, maximum: 200 },
       cursor: { type: 'integer', minimum: 1, description: '上一页最后一行的 id' }
     },
@@ -244,6 +249,8 @@ const studentSearch: Capability = {
     const args = isRecord(input) ? input : {}
     return searchStudents(actor, {
       query: typeof args.query === 'string' ? args.query : undefined,
+      classId: args.classId === undefined ? undefined : positiveId(args.classId, 'classId'),
+      studentId: args.studentId === undefined ? undefined : positiveId(args.studentId, 'studentId'),
       limit: typeof args.limit === 'number' ? args.limit : undefined,
       cursor: typeof args.cursor === 'number' ? args.cursor : undefined
     })
@@ -256,7 +263,7 @@ const studentSearch: Capability = {
       { key: 'studentNo', label: '学号' },
       { key: 'classId', label: '班级 ID', format: 'number' }
     ],
-    component: { id: 'sms.student-table' }
+    component: { id: 'sms.student-table', inputProps: ['query', 'limit', 'classId', 'studentId', 'cursor'] }
   }
 }
 
@@ -291,7 +298,8 @@ const studentGet: Capability = {
       { key: 'name', label: '姓名' },
       { key: 'studentNo', label: '学号' },
       { key: 'classId', label: '班级 ID', format: 'number' }
-    ]
+    ],
+    component: { id: 'sms.student-table', inputProps: ['studentId'] }
   }
 }
 
@@ -310,7 +318,13 @@ const classList: Capability = {
   schema: isRecord,
   inputJsonSchema: {
     type: 'object',
-    properties: { query: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 200 } },
+    properties: {
+      query: { type: 'string' },
+      classId: { type: 'integer', minimum: 1 },
+      gradeId: { type: 'integer', minimum: 1 },
+      academicYearId: { type: 'integer', minimum: 1 },
+      limit: { type: 'integer', minimum: 1, maximum: 200 }
+    },
     additionalProperties: false
   },
   authorize: actor => read(actor, 'classes'),
@@ -318,6 +332,9 @@ const classList: Capability = {
     const args = isRecord(input) ? input : {}
     return listClasses(actor, {
       query: typeof args.query === 'string' ? args.query : undefined,
+      classId: args.classId === undefined ? undefined : positiveId(args.classId, 'classId'),
+      gradeId: args.gradeId === undefined ? undefined : positiveId(args.gradeId, 'gradeId'),
+      academicYearId: args.academicYearId === undefined ? undefined : positiveId(args.academicYearId, 'academicYearId'),
       limit: typeof args.limit === 'number' ? args.limit : undefined
     })
   },
@@ -328,7 +345,8 @@ const classList: Capability = {
       { key: 'name', label: '班级' },
       { key: 'academicYearId', label: '学年 ID', format: 'number' },
       { key: 'gradeId', label: '年级 ID', format: 'number' }
-    ]
+    ],
+    component: { id: 'sms.class-table', inputProps: ['query', 'limit', 'classId', 'gradeId', 'academicYearId'] }
   }
 }
 
@@ -347,7 +365,12 @@ const teacherList: Capability = {
   schema: isRecord,
   inputJsonSchema: {
     type: 'object',
-    properties: { query: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 200 } },
+    properties: {
+      query: { type: 'string' },
+      teacherId: { type: 'integer', minimum: 1 },
+      userId: { type: 'integer', minimum: 1 },
+      limit: { type: 'integer', minimum: 1, maximum: 200 }
+    },
     additionalProperties: false
   },
   authorize: actor => read(actor, 'teachers'),
@@ -355,6 +378,8 @@ const teacherList: Capability = {
     const args = isRecord(input) ? input : {}
     return listTeachers(actor, {
       query: typeof args.query === 'string' ? args.query : undefined,
+      teacherId: args.teacherId === undefined ? undefined : positiveId(args.teacherId, 'teacherId'),
+      userId: args.userId === undefined ? undefined : positiveId(args.userId, 'userId'),
       limit: typeof args.limit === 'number' ? args.limit : undefined
     })
   },
@@ -366,7 +391,7 @@ const teacherList: Capability = {
       { key: 'employeeNo', label: '工号' },
       { key: 'userId', label: '用户 ID', format: 'number' }
     ],
-    component: { id: 'sms.teacher-table' }
+    component: { id: 'sms.teacher-table', inputProps: ['query', 'limit', 'teacherId', 'userId'] }
   }
 }
 
@@ -1011,27 +1036,23 @@ const attendanceRoster: Capability = {
       date: args.date,
       session: args.session
     })
-    return roster.rows.map(row => ({
-      ...row,
-      className: roster.className,
-      date: roster.date,
-      session: roster.session
-    }))
+    return roster
   },
   summarize: (value) => {
-    if (!Array.isArray(value)) return '考勤名单'
-    const recorded = value.filter(row => isRecord(row) && row.status).length
-    return `考勤名单：${value.length} 名学生，已记录 ${recorded} 人`
+    const rows = Array.isArray(value) ? value : isRecord(value) && Array.isArray(value.rows) ? value.rows : []
+    const recorded = rows.filter(row => isRecord(row) && row.status).length
+    return `考勤名单：${rows.length} 名学生，已记录 ${recorded} 人`
   },
   resultView: {
     kind: 'table',
+    rowsKey: 'rows',
     columns: [
       { key: 'studentName', label: '姓名' },
       { key: 'studentNo', label: '学号' },
       { key: 'status', label: '状态' },
       { key: 'remark', label: '备注' }
     ],
-    component: { id: 'sms.attendance-roster' }
+    component: { id: 'sms.attendance-roster', inputProps: ['classId', 'date', 'session'], resultProps: ['classId', 'date', 'session'] }
   }
 }
 
@@ -1442,7 +1463,7 @@ const leaveList: Capability = {
       { key: 'status', label: '状态' },
       { key: 'reason', label: '事由' }
     ],
-    component: { id: 'sms.leave-table' }
+    component: { id: 'sms.leave-table', inputProps: ['status', 'type', 'studentId', 'limit'] }
   }
 }
 
@@ -1851,7 +1872,7 @@ const scoresSheet: Capability = {
       { key: 'absent', label: '缺考', format: 'boolean' },
       { key: 'remark', label: '备注' }
     ],
-    component: { id: 'sms.grade-entry-sheet' }
+    component: { id: 'sms.grade-entry-sheet', inputProps: ['examId'] }
   }
 }
 
@@ -2435,6 +2456,26 @@ const applicationsConvert: Capability = {
 
 const WEEKDAY_LABELS = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日']
 
+const schedulesSearch: Capability = {
+  id: 'sms.schedules.search', title: '校历与师生课表查询',
+  description: 'Search imported school calendar and timetables. kind calendar accepts ISO date or English event keyword. class accepts class code, teacher accepts name, student accepts full name or student number and returns class timetable with possible split groups. weekday is 1–5. offset pages by 60. For teacher timetables, use date YYYY-MM-DD to select the full weekly source edition bearing exactly that date. Other dates return no matching edition. Omit date for the latest weekly timetable by division. archive searches historical source pages and filenames. teaching-days retrieves the monthly totals.',
+  moduleId: 'sms', resource: 'timetable', operation: 'query', riskLevel: 'low',
+  permission: 'sms.timetable.read', approval: 'none', timeoutMs: TIMEOUT_MS,
+  rateLimit: { max: 60, windowMs: 60_000 }, schema: isRecord,
+  inputJsonSchema: { type: 'object', properties: {
+    kind: { type: 'string', enum: ['calendar', 'class', 'teacher', 'student', 'room', 'subject', 'allocation', 'duty', 'staff', 'archive', 'teaching-days'] },
+    query: { type: 'string' }, date: { type: 'string' }, weekday: { type: 'integer' }, offset: { type: 'integer' }
+  }, additionalProperties: false },
+  authorize: actor => read(actor, 'timetable'),
+  execute: (input, actor) => searchSchedules(actor, isRecord(input) ? input : {}),
+  summarize: rows => listSummary('校历与师生课表', rows),
+  resultView: { kind: 'table', columns: [
+    { key: 'owner', label: '对象' }, { key: 'start', label: '开始日期' }, { key: 'end', label: '结束日期' },
+    { key: 'weekday', label: '星期' }, { key: 'period', label: '节次' }, { key: 'time', label: '时间' },
+    { key: 'detail', label: '安排' }, { key: 'file', label: '来源' }, { key: 'page', label: '位置' }
+  ], component: { id: 'sms.schedule-result', inputProps: ['kind', 'month', 'query', 'weekday', 'date', 'offset'] } }
+}
+
 const timetableList: Capability = {
   id: 'sms.timetable.list',
   title: '课表',
@@ -2473,7 +2514,7 @@ const timetableList: Capability = {
       { key: 'room', label: '教室' },
       { key: 'status', label: '状态' }
     ],
-    component: { id: 'sms.timetable-grid' }
+    component: { id: 'sms.timetable-grid', inputProps: ['classId', 'termId', 'teacherUserId', 'status', 'limit'] }
   }
 }
 
@@ -4536,6 +4577,8 @@ const electionsUpdate: Capability = {
 }
 
 export const smsCapabilities: Capability[] = [
+  awardRegistration,
+  studentAwardSearch,
   studentSearch,
   studentGet,
   classList,
@@ -4575,6 +4618,7 @@ export const smsCapabilities: Capability[] = [
   applicationsCreate,
   applicationsReview,
   applicationsConvert,
+  schedulesSearch,
   timetableList,
   timetableCreate,
   timetablePublish,

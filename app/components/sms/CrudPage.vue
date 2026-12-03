@@ -1,18 +1,50 @@
 <script setup lang="ts">
 import type { TableMetaWithOptions } from '~/types/dashboard'
 
+const { s } = useSmsLocale()
+
 // SMS only supplies metadata and school-specific slots; the host owns CRUD behavior.
-const props = defineProps<{ table: string }>()
+const props = defineProps<{ table: string, initialDetailId?: number }>()
+const profile = useSmsProfile()
+const profileKind = computed(() => ['classes', 'students', 'teachers'].includes(props.table)
+  ? props.table as 'classes' | 'students' | 'teachers'
+  : null)
+function showProfile(id: number) {
+  if (profileKind.value) void profile.open(profileKind.value, id)
+}
+const recognizingAward = ref(false)
 const route = useRoute()
 const localePath = useLocalePath()
 const { can } = useSmsPermission()
-const { data: meta, error, pending, refresh } = await useAsyncData(
-  () => 'sms:crud-meta:' + props.table,
-  () => cGet<TableMetaWithOptions>('/api/dashboard/meta/' + props.table)
+const { user } = useAuth()
+const requestFetch = useRequestFetch()
+const children = props.table === 'students' ? useSmsChildren() : null
+if (children) await children.ready
+const { data: rawMeta, error, refresh } = await useAsyncData(
+  () => `sms:crud-meta:${user.value?.id}:${props.table}`,
+  () => requestFetch<TableMetaWithOptions>('/api/dashboard/meta/' + props.table)
 )
-const initialFilters = { search: typeof route.query.q === 'string' ? route.query.q : '' }
+const meta = computed(() => {
+  if (!rawMeta.value) return null
+  const value = rawMeta.value
+  return {
+    ...value,
+    label: s(value.label),
+    fields: value.fields.map(field => ({
+      ...field, label: s(field.label),
+      options: field.options?.map(option => ({ ...option, label: s(option.label) }))
+    })),
+    relationOptions: Object.fromEntries(Object.entries(value.relationOptions ?? {}).map(([key, options]) => [
+      key, value.fields.find(field => field.key === key)?.type === 'select'
+        ? options.map(option => ({ ...option, label: s(option.label) }))
+        : options
+    ]))
+  }
+})
+const initialFilters: Record<string, string> = { search: typeof route.query.q === 'string' ? route.query.q : '' }
+if (children?.selectedId.value) initialFilters.id = String(children.selectedId.value)
 const classOptions = computed(() => [
-  { label: '全部班级', value: 'all' },
+  { label: s('全部班级'), value: 'all' },
   ...(meta.value?.relationOptions?.classId ?? []).filter(o => o.value !== null).map(o => ({ label: o.label, value: String(o.value) }))
 ])
 </script>
@@ -25,32 +57,45 @@ const classOptions = computed(() => [
     >
       <UAlert
         color="error"
-        title="无法加载此管理页面"
-        :description="extractErrorMessage(error, '请检查访问权限或重试')"
+        :title="s('无法加载此管理页面')"
+        :description="extractErrorMessage(error, s('请检查访问权限或重试'))"
       />
       <UButton
         class="mt-3"
         variant="soft"
         @click="refresh()"
       >
-        重试
+        {{ s('重试') }}
       </UButton>
     </div>
     <div
-      v-else-if="pending || !meta"
+      v-else-if="!meta"
       class="p-5 text-muted"
     >
-      正在加载…
+      {{ s('正在加载…') }}
     </div>
     <DashboardCrudPage
       v-else
       :key="table"
       :meta="meta"
       compact
+      server-data
       :initial-filters="initialFilters"
       :allow-seed="false"
       :allow-import="table !== 'students'"
+      :submit-disabled="recognizingAward"
+      :initial-detail-id="initialDetailId"
+      :show-record="profileKind ? showProfile : undefined"
     >
+      <template v-if="table === 'studentAwards' || table === 'schoolTrophies'" #form-override="{ form, mode, errors }">
+        <SmsAwardForm :meta="meta" :form="form" :mode="mode" :errors="errors" @field="(key, value) => form[key] = value" @busy="recognizingAward = $event" />
+      </template>
+      <template v-if="table === 'students' && can('awards', 'read')" #detail-after="{ item }">
+        <SmsStudentAwardList v-if="item?.id" :key="String(item.id)" :student-id="Number(item.id)" />
+      </template>
+      <template v-if="$slots.toolbar" #toolbar="actions">
+        <slot name="toolbar" v-bind="actions" />
+      </template>
       <template
         v-if="table === 'students'"
         #toolbar-append
@@ -61,7 +106,7 @@ const classOptions = computed(() => [
           icon="i-lucide-upload"
           :to="localePath('/sms/students/import')"
         >
-          批量导入
+          {{ s('批量导入') }}
         </UButton>
         <UButton
           v-if="can('students', 'update')"
@@ -69,7 +114,7 @@ const classOptions = computed(() => [
           icon="i-lucide-arrow-left-right"
           :to="localePath('/sms/students/movements')"
         >
-          学籍异动
+          {{ s('学籍异动') }}
         </UButton>
       </template>
       <template
@@ -80,7 +125,7 @@ const classOptions = computed(() => [
           :model-value="filters.classId || 'all'"
           :items="classOptions"
           class="w-44"
-          aria-label="班级"
+          :aria-label="s('班级')"
           @update:model-value="set('classId', $event === 'all' ? undefined : String($event))"
         />
         <SmsChildSwitcher
@@ -98,7 +143,7 @@ const classOptions = computed(() => [
           variant="ghost"
           :to="localePath('/sms/students/movements?studentId=' + item.id)"
         >
-          异动
+          {{ s('异动') }}
         </UButton>
       </template>
     </DashboardCrudPage>

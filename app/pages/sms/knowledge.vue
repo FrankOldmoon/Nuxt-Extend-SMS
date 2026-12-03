@@ -1,5 +1,11 @@
 <script setup lang="ts">
-definePageMeta({ middleware: 'auth', layout: 'sms' })
+definePageMeta({ middleware: 'auth', layout: 'sms', key: 'sms-knowledge' })
+
+const { s, dateLocale } = useSmsLocale()
+
+const requestFetch = useRequestFetch()
+const ssrUser = useAuth().user
+const ssrRoute = useRoute()
 
 interface KnowledgeRow {
   id: number
@@ -12,7 +18,7 @@ interface KnowledgeRow {
   updatedAt: string
 }
 
-useHead({ title: 'SMS 知识库管理' })
+useHead(() => ({ title: s('SMS 知识库管理') }))
 
 const status = ref<'published' | 'draft' | 'archived'>('published')
 const query = ref('')
@@ -53,22 +59,22 @@ function resetForm(): void {
   preview.value = false
 }
 
-const audiences = [
-  { label: '所有人', value: 'all' },
-  { label: '教职工', value: 'staff' },
-  { label: '学生', value: 'student' },
-  { label: '家长', value: 'guardian' }
-]
+const audiences = computed(() => ([
+  { label: s('所有人'), value: 'all' },
+  { label: s('教职工'), value: 'staff' },
+  { label: s('学生'), value: 'student' },
+  { label: s('家长'), value: 'guardian' }
+]))
 
 async function load(): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    rows.value = await $fetch<KnowledgeRow[]>('/api/modules/sms/knowledge', {
+    rows.value = await requestFetch<KnowledgeRow[]>('/api/modules/sms/knowledge', {
       query: { status: status.value, query: query.value || undefined, limit: 50 }
     })
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '加载失败'
+    error.value = err instanceof Error ? err.message : s('加载失败')
   } finally {
     loading.value = false
   }
@@ -81,22 +87,22 @@ async function createArticle(): Promise<void> {
   const editing = editingId.value !== null
   try {
     if (editing) {
-      await $fetch('/api/modules/sms/knowledge/update', {
+      await requestFetch('/api/modules/sms/knowledge/update', {
         method: 'POST',
         body: { articleId: editingId.value, ...form }
       })
-      message.value = '文章已更新'
+      message.value = s('文章已更新')
     } else {
-      await $fetch('/api/modules/sms/knowledge', {
+      await requestFetch('/api/modules/sms/knowledge', {
         method: 'POST',
         body: { ...form }
       })
-      message.value = '文章已创建'
+      message.value = s('文章已创建')
     }
     resetForm()
     await load()
   } catch (err) {
-    error.value = err instanceof Error ? err.message : (editing ? '更新失败' : '创建失败')
+    error.value = err instanceof Error ? err.message : (editing ? s('更新失败') : s('创建失败'))
   } finally {
     saving.value = false
   }
@@ -105,13 +111,13 @@ async function createArticle(): Promise<void> {
 async function setStatus(row: KnowledgeRow, next: 'published' | 'archived'): Promise<void> {
   error.value = ''
   try {
-    await $fetch('/api/modules/sms/knowledge/update', {
+    await requestFetch('/api/modules/sms/knowledge/update', {
       method: 'POST',
       body: { articleId: row.id, status: next }
     })
     await load()
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '更新失败'
+    error.value = err instanceof Error ? err.message : s('更新失败')
   }
 }
 
@@ -120,7 +126,21 @@ function switchStatus(next: typeof status.value): void {
   void load()
 }
 
-onMounted(load)
+// Serialize the complete first view so hydration reuses the server response.
+const { data: initialState } = await useAsyncData(
+  `sms:page:knowledge:${ssrUser.value?.id ?? 'anonymous'}:${ssrRoute.path}:${JSON.stringify(ssrRoute.query)}`,
+  async () => {
+    await load()
+    return {
+      rows: rows.value,
+      error: error.value
+    }
+  }
+)
+if (initialState.value) {
+  rows.value = initialState.value.rows
+  error.value = initialState.value.error
+}
 </script>
 
 <template>
@@ -129,10 +149,10 @@ onMounted(load)
       <header class="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 class="text-lg font-semibold text-highlighted">
-            知识库管理
+            {{ s('知识库管理') }}
           </h1>
           <p class="mt-1 text-xs text-muted">
-            校规与流程文章；下架后不再参与检索，但保留引用记录。
+            {{ s('校规与流程文章；下架后不再参与检索，但保留引用记录。') }}
           </p>
         </div>
         <div class="flex items-center gap-2">
@@ -143,22 +163,28 @@ onMounted(load)
             :variant="status === option ? 'solid' : 'soft'"
             @click="switchStatus(option)"
           >
-            {{ option === 'published' ? '已发布' : option === 'draft' ? '草稿' : '已下架' }}
+            {{ option === 'published' ? s('已发布') : option === 'draft' ? s('草稿') : s('已下架') }}
           </UButton>
         </div>
       </header>
 
-      <p v-if="error" class="rounded-lg border border-error/40 bg-error/10 p-3 text-xs text-error">
+      <p
+        v-if="error"
+        class="rounded-lg border border-error/40 bg-error/10 p-3 text-xs text-error"
+      >
         {{ error }}
       </p>
-      <p v-if="message" class="rounded-lg border border-success/40 bg-success/10 p-3 text-xs text-success">
+      <p
+        v-if="message"
+        class="rounded-lg border border-success/40 bg-success/10 p-3 text-xs text-success"
+      >
         {{ message }}
       </p>
 
       <section class="space-y-3 rounded-xl border border-default bg-default p-4">
         <div class="flex items-center justify-between">
           <h2 class="text-sm font-medium text-highlighted">
-            {{ editingId === null ? '新建文章' : `编辑文章 #${editingId}` }}
+            {{ editingId === null ? s('新建文章') : s('编辑文章 #{p0}', { p0: editingId }) }}
           </h2>
           <UButton
             v-if="editingId !== null"
@@ -166,46 +192,82 @@ onMounted(load)
             variant="ghost"
             @click="resetForm()"
           >
-            取消编辑
+            {{ s('取消编辑') }}
           </UButton>
         </div>
-        <UInput v-model="form.title" placeholder="标题" class="w-full" />
+        <UInput
+          v-model="form.title"
+          :placeholder="s('标题')"
+          class="w-full"
+        />
         <div class="flex items-center justify-end">
-          <UButton size="xs" variant="ghost" @click="preview = !preview">
-            {{ preview ? '继续编辑' : '预览' }}
+          <UButton
+            size="xs"
+            variant="ghost"
+            @click="preview = !preview"
+          >
+            {{ preview ? s('继续编辑') : s('预览') }}
           </UButton>
         </div>
         <div
           v-if="preview"
           class="min-h-24 whitespace-pre-wrap rounded-lg border border-default bg-elevated/40 p-3 text-sm text-toned"
         >
-          {{ form.content || '（暂无内容）' }}
+          {{ form.content || s('（暂无内容）') }}
         </div>
-        <UTextarea v-else v-model="form.content" placeholder="正文" :rows="6" class="w-full" />
+        <UTextarea
+          v-else
+          v-model="form.content"
+          :placeholder="s('正文')"
+          :rows="6"
+          class="w-full"
+        />
         <div class="grid gap-2 sm:grid-cols-3">
-          <UInput v-model="form.tags" placeholder="标签（逗号分隔）" />
-          <USelect v-model="form.audience" :items="audiences" value-key="value" />
+          <UInput
+            v-model="form.tags"
+            :placeholder="s('标签（逗号分隔）')"
+          />
+          <USelect
+            v-model="form.audience"
+            :items="audiences"
+            value-key="value"
+          />
           <USelect
             v-model="form.status"
-            :items="[{ label: '发布', value: 'published' }, { label: '草稿', value: 'draft' }]"
+            :items="[{ label: s('发布'), value: 'published' }, { label: s('草稿'), value: 'draft' }]"
             value-key="value"
           />
         </div>
-        <UButton :loading="saving" @click="createArticle()">
-          {{ editingId === null ? '保存' : '更新' }}
+        <UButton
+          :loading="saving"
+          @click="createArticle()"
+        >
+          {{ editingId === null ? s('保存') : s('更新') }}
         </UButton>
       </section>
 
       <section class="space-y-2">
         <div class="flex items-center gap-2">
-          <UInput v-model="query" placeholder="搜索标题/正文/标签" class="flex-1" @keyup.enter="load()" />
-          <UButton size="sm" :loading="loading" @click="load()">
-            搜索
+          <UInput
+            v-model="query"
+            :placeholder="s('搜索标题/正文/标签')"
+            class="flex-1"
+            @keyup.enter="load()"
+          />
+          <UButton
+            size="sm"
+            :loading="loading"
+            @click="load()"
+          >
+            {{ s('搜索') }}
           </UButton>
         </div>
 
-        <p v-if="!loading && rows.length === 0" class="rounded-xl border border-default bg-default p-6 text-center text-sm text-muted">
-          暂无文章
+        <p
+          v-if="!loading && rows.length === 0"
+          class="rounded-xl border border-default bg-default p-6 text-center text-sm text-muted"
+        >
+          {{ s('暂无文章') }}
         </p>
 
         <ul class="space-y-2">
@@ -220,7 +282,7 @@ onMounted(load)
                   {{ row.title }}
                 </p>
                 <p class="mt-1 text-xs text-muted">
-                  {{ row.audience }} · {{ row.updatedAt ? new Date(row.updatedAt).toLocaleString() : '—' }}
+                  {{ audiences.find(audience => audience.value === row.audience)?.label ?? row.audience }} · {{ row.updatedAt ? new Date(row.updatedAt).toLocaleString(dateLocale, { timeZone: 'Asia/Shanghai', hour12: false }) : '—' }}
                 </p>
               </div>
               <div class="flex items-center gap-2">
@@ -229,14 +291,14 @@ onMounted(load)
                   variant="ghost"
                   @click="startEdit(row)"
                 >
-                  编辑
+                  {{ s('编辑') }}
                 </UButton>
                 <UButton
                   size="xs"
                   variant="ghost"
                   @click="setStatus(row, status === 'archived' ? 'published' : 'archived')"
                 >
-                  {{ status === 'archived' ? '重新发布' : '下架' }}
+                  {{ status === 'archived' ? s('重新发布') : s('下架') }}
                 </UButton>
               </div>
             </div>

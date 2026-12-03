@@ -82,6 +82,7 @@ export const SMS_ROLE_PRESETS: readonly SmsRolePreset[] = [
     description: '教务主任：教学域读写、课表与成绩发布、审批',
     permissions: [
       ...STAFF_READ,
+      'sms.awards.read', 'sms.awards.create', 'sms.awards.update', 'sms.awards.delete',
       'sms.approvals.read',
       'sms.applications.read',
       'sms.students.update',
@@ -107,6 +108,7 @@ export const SMS_ROLE_PRESETS: readonly SmsRolePreset[] = [
     description: '教务员：学籍/排课/考务读写，不含发布',
     permissions: [
       ...STAFF_READ,
+      'sms.awards.read', 'sms.awards.create', 'sms.awards.update', 'sms.awards.delete',
       'sms.approvals.read',
       'sms.applications.read',
       'sms.reports.read',

@@ -1,7 +1,6 @@
 /**
- * SMS chat client state. All business writes go through the server draft
- * endpoint; this composable only tracks messages, the pending form/approval
- * and submit calls.
+ * SMS chat history is read during SSR and reused from the Nuxt payload.
+ * Business writes remain explicit client actions through the server endpoints.
  */
 
 export interface SmsFormOption {
@@ -76,6 +75,7 @@ export interface SmsApprovalUi {
 }
 
 export interface SmsResultUi {
+  recordId?: number
   kind: 'result'
   capabilityId: string
   title: string
@@ -91,6 +91,7 @@ export interface SmsToolsUi {
 export interface SmsComponentUi {
   kind: 'component'
   component: string
+  sourceToolCallId?: string
   version?: string
   props: Record<string, unknown>
 }
@@ -111,6 +112,29 @@ export interface SmsConversationSummary {
   status: 'active' | 'archived'
   createdAt: string
   updatedAt: string
+}
+
+interface SmsConversationDetail {
+  id: number
+  title: string
+  messages: SmsChatMessage[]
+}
+
+interface SmsHistorySnapshot {
+  actor: string
+  conversationId: number | null
+  conversation: SmsConversationDetail | null
+}
+
+/** The role grants are part of the key so a changed role cannot reuse old data. */
+function useChatActor() {
+  const { user } = useAuth()
+  const actor = computed(() => JSON.stringify([
+    user.value?.id ?? null,
+    user.value?.role?.id ?? null,
+    [...(user.value?.role?.permissions ?? [])].sort()
+  ]))
+  return { user, actor }
 }
 
 export interface SmsChatResponse {
@@ -134,14 +158,72 @@ function errorMessage(error: unknown): string {
 }
 
 export function useSmsChat(conversationId?: Ref<number | null>) {
+  const requestFetch = useRequestFetch()
+  const { user, actor } = useChatActor()
+  const requestedId = ref<number | null>(conversationId?.value ?? null)
   const messages = ref<SmsChatMessage[]>([])
   const currentId = ref<number | null>(conversationId?.value ?? null)
   const title = ref('新对话')
-  const loading = ref(false)
+  const sending = ref(false)
   const submitting = ref(false)
   const error = ref('')
   const pendingForm = ref<SmsFormUi | null>(null)
   const pendingApproval = ref<SmsApprovalUi | null>(null)
+  let revision = 0
+
+  function clearState(): void {
+    revision++
+    messages.value = []
+    currentId.value = requestedId.value
+    title.value = '新对话'
+    error.value = ''
+    pendingForm.value = null
+    pendingApproval.value = null
+    sending.value = false
+    submitting.value = false
+  }
+
+  // Clear immediately, before useAsyncData can carry a previous key's value
+  // into a new request while the user navigates or changes account.
+  watch([actor, requestedId], clearState, { flush: 'sync' })
+  if (conversationId) {
+    watch(conversationId, (id) => {
+      requestedId.value = id
+    }, { flush: 'sync' })
+  }
+
+  const history = useAsyncData<SmsHistorySnapshot>(
+    () => `sms:chat:${actor.value}:${requestedId.value ?? 'new'}`,
+    async (_nuxtApp, { signal }) => {
+      const scope = actor.value
+      const id = requestedId.value
+      const conversation = user.value && id
+        ? await requestFetch<SmsConversationDetail>(`/api/agent/conversations/${id}`, { signal })
+        : null
+      return { actor: scope, conversationId: id, conversation }
+    }
+  )
+  const loading = computed(() => history.pending.value || sending.value)
+
+  watch(history.data, (snapshot) => {
+    if (!snapshot || snapshot.actor !== actor.value || snapshot.conversationId !== requestedId.value) return
+    const conversation = snapshot.conversation
+    currentId.value = conversation?.id ?? requestedId.value
+    title.value = conversation?.title ?? '新对话'
+    messages.value = (conversation?.messages ?? []).map(message => ({
+      ...message,
+      toolCalls: message.toolCalls ?? undefined,
+      ui: message.ui ?? undefined
+    }))
+    error.value = ''
+    restorePending()
+  }, { immediate: true, flush: 'sync' })
+
+  watch(history.error, (failure) => {
+    if (failure) error.value = errorMessage(failure)
+  }, { immediate: true, flush: 'sync' })
+
+  const ready = history.then(() => undefined)
 
   const latestToolCalls = computed<SmsToolCall[]>(() => {
     for (let i = messages.value.length - 1; i >= 0; i--) {
@@ -191,110 +273,91 @@ export function useSmsChat(conversationId?: Ref<number | null>) {
   }
 
   async function init(): Promise<void> {
-    if (!currentId.value) return
-    await load(currentId.value)
+    await ready
   }
 
   async function load(id: number): Promise<void> {
-    loading.value = true
     error.value = ''
-    try {
-      const data = await $fetch<{ id: number, title: string, messages: SmsChatMessage[] }>(
-        `/api/agent/conversations/${id}`
-      )
-      currentId.value = data.id
-      title.value = data.title
-      messages.value = (data.messages ?? []).map(message => ({
-        ...message,
-        toolCalls: message.toolCalls ?? undefined,
-        ui: message.ui ?? undefined
-      }))
-      restorePending()
-    } catch (e) {
-      error.value = errorMessage(e)
-    } finally {
-      loading.value = false
-    }
+    requestedId.value = id
+    await history.refresh({ dedupe: 'defer' })
   }
 
-  async function send(text: string): Promise<void> {
+  async function send(text: string, awardCertificate?: string): Promise<void> {
     const content = text.trim()
-    if (!content || loading.value) return
+    if (import.meta.server || !user.value || !content || loading.value) return
+    const actionRevision = revision
     error.value = ''
-    loading.value = true
+    sending.value = true
     messages.value.push({ role: 'user', content })
     if (title.value === '新对话') title.value = content.slice(0, 30)
     try {
-      const response = await $fetch<SmsChatResponse>('/api/agent/chat', {
+      const response = await requestFetch<SmsChatResponse>('/api/agent/chat', {
         method: 'POST',
-        body: { conversationId: currentId.value ?? undefined, message: content }
+        body: { conversationId: currentId.value ?? undefined, message: content, awardCertificate }
       })
-      applyResponse(response)
+      if (actionRevision === revision) applyResponse(response)
     } catch (e) {
-      error.value = errorMessage(e)
+      if (actionRevision === revision) error.value = errorMessage(e)
     } finally {
-      loading.value = false
+      if (actionRevision === revision) sending.value = false
     }
   }
 
   async function decide(batchId: string, decision: 'approve' | 'reject'): Promise<void> {
-    if (submitting.value) return
+    if (import.meta.server || !user.value || submitting.value) return
+    const actionRevision = revision
     submitting.value = true
     error.value = ''
     try {
-      const response = await $fetch<SmsChatResponse>(`/api/agent/approvals/${batchId}`, {
+      const response = await requestFetch<SmsChatResponse>(`/api/agent/approvals/${batchId}`, {
         method: 'POST',
         body: { decision }
       })
-      pendingApproval.value = null
-      applyResponse(response)
+      if (actionRevision === revision) {
+        pendingApproval.value = null
+        applyResponse(response)
+      }
     } catch (e) {
-      error.value = errorMessage(e)
+      if (actionRevision === revision) error.value = errorMessage(e)
     } finally {
-      submitting.value = false
+      if (actionRevision === revision) submitting.value = false
     }
   }
 
   async function submitDraft(draftId: number, payload: Record<string, unknown>): Promise<void> {
-    if (submitting.value) return
+    if (import.meta.server || !user.value || submitting.value) return
+    const actionRevision = revision
     submitting.value = true
     error.value = ''
     try {
-      const response = await $fetch<SmsChatResponse>(`/api/agent/drafts/${draftId}/submit`, {
+      const response = await requestFetch<SmsChatResponse>(`/api/agent/drafts/${draftId}/submit`, {
         method: 'POST',
         body: { payload }
       })
-      pendingForm.value = null
-      applyResponse(response)
+      if (actionRevision === revision) {
+        pendingForm.value = null
+        applyResponse(response)
+      }
     } catch (e) {
-      error.value = errorMessage(e)
+      if (actionRevision === revision) error.value = errorMessage(e)
     } finally {
-      submitting.value = false
+      if (actionRevision === revision) submitting.value = false
     }
   }
 
   async function cancelDraft(draftId: number): Promise<void> {
+    if (import.meta.server || !user.value) return
     pendingForm.value = null
     try {
-      await $fetch(`/api/agent/drafts/${draftId}`, { method: 'DELETE' })
+      await requestFetch(`/api/agent/drafts/${draftId}`, { method: 'DELETE' })
     } catch {
       // Cancelling is best-effort; the draft simply stays open server-side.
     }
   }
 
   function reset(): void {
-    messages.value = []
-    currentId.value = null
-    title.value = '新对话'
-    error.value = ''
-    pendingForm.value = null
-    pendingApproval.value = null
-  }
-
-  if (conversationId) {
-    watch(conversationId, (id) => {
-      if (id && import.meta.client) void load(id)
-    })
+    requestedId.value = null
+    clearState()
   }
 
   return {
@@ -307,6 +370,7 @@ export function useSmsChat(conversationId?: Ref<number | null>) {
     pendingForm,
     pendingApproval,
     latestToolCalls,
+    ready,
     init,
     load,
     send,
@@ -318,34 +382,45 @@ export function useSmsChat(conversationId?: Ref<number | null>) {
 }
 
 export function useSmsConversations() {
-  const items = ref<SmsConversationSummary[]>([])
-  const loading = ref(false)
+  const requestFetch = useRequestFetch()
+  const { user, actor } = useChatActor()
+  const result = useAsyncData(
+    () => `sms:conversations:${actor.value}`,
+    async (_nuxtApp, { signal }) => {
+      const scope = actor.value
+      const response = user.value
+        ? await requestFetch<{ items: SmsConversationSummary[] }>('/api/agent/conversations', { signal })
+        : { items: [] }
+      return { actor: scope, items: response.items ?? [] }
+    }
+  )
+  const items = computed(() => result.data.value?.actor === actor.value ? result.data.value.items : [])
+  const ready = result.then(() => undefined)
 
   async function refresh(): Promise<void> {
-    loading.value = true
-    try {
-      const data = await $fetch<{ items: SmsConversationSummary[] }>('/api/agent/conversations')
-      items.value = data.items ?? []
-    } catch {
-      // Unauthenticated or transient errors leave the previous list intact.
-    } finally {
-      loading.value = false
-    }
+    await result.refresh()
   }
 
   async function remove(id: number): Promise<void> {
-    await $fetch(`/api/agent/conversations/${id}`, { method: 'DELETE' })
-    items.value = items.value.filter(item => item.id !== id)
+    if (import.meta.server || !user.value) return
+    const scope = actor.value
+    await requestFetch(`/api/agent/conversations/${id}`, { method: 'DELETE' })
+    if (scope === actor.value) {
+      result.data.value = { actor: scope, items: items.value.filter(item => item.id !== id) }
+    }
   }
 
   async function rename(id: number, title: string): Promise<void> {
-    const row = await $fetch<SmsConversationSummary>(`/api/agent/conversations/${id}`, {
+    if (import.meta.server || !user.value) return
+    const scope = actor.value
+    const row = await requestFetch<SmsConversationSummary>(`/api/agent/conversations/${id}`, {
       method: 'PUT',
       body: { title }
     })
-    const index = items.value.findIndex(item => item.id === id)
-    if (index >= 0) items.value[index] = row
+    if (scope === actor.value) {
+      result.data.value = { actor: scope, items: items.value.map(item => item.id === id ? row : item) }
+    }
   }
 
-  return { items, loading, refresh, remove, rename }
+  return { items, loading: result.pending, error: result.error, ready, refresh, remove, rename }
 }

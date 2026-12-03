@@ -18,9 +18,9 @@ interface DemoAccount {
 }
 
 const DEMO_ACCOUNTS: DemoAccount[] = [
-  { email: 'teacher@example.com', username: 'e2e_teacher', name: 'E2E Teacher', role: 'teacher', password: 'Teacher@123' },
-  { email: 'guardian@example.com', username: 'e2e_guardian', name: 'E2E Guardian', role: 'guardian', password: 'Guardian@123' },
-  { email: 'finance@example.com', username: 'e2e_finance', name: 'E2E Finance', role: 'finance', password: 'Finance@123' }
+  { email: 'teacher@example.com', username: 'e2e_teacher', name: 'E2E Teacher', role: 'sms.teacher', password: 'Teacher@123' },
+  { email: 'guardian@example.com', username: 'e2e_guardian', name: 'E2E Guardian', role: 'sms.guardian', password: 'Guardian@123' },
+  { email: 'finance@example.com', username: 'e2e_finance', name: 'E2E Finance', role: 'sms.finance', password: 'Finance@123' }
 ]
 
 export async function ensureSmsDemoUsers(): Promise<{ created: string[], skipped: string[] }> {

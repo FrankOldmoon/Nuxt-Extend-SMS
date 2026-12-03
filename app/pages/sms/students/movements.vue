@@ -1,5 +1,12 @@
 <script setup lang="ts">
-definePageMeta({ middleware: 'auth', layout: 'sms' })
+definePageMeta({ middleware: 'auth', layout: 'sms', key: 'sms-students-movements' })
+
+const { s } = useSmsLocale()
+const localePath = useLocalePath()
+
+const requestFetch = useRequestFetch()
+const ssrUser = useAuth().user
+const ssrRoute = useRoute()
 
 interface StudentOption {
   id: number
@@ -27,20 +34,20 @@ interface MovementRow {
   createdAt: string
 }
 
-const STATUS_LABELS: Record<string, string> = {
-  active: '在读',
-  suspended: '休学',
-  transferred: '已转出',
-  graduated: '已毕业'
-}
+const STATUS_LABELS = computed<Record<string, string>>(() => ({
+  active: s('在读'),
+  suspended: s('休学'),
+  transferred: s('已转出'),
+  graduated: s('已毕业')
+}))
 
-const TYPE_META: Record<string, { label: string, color: 'primary' | 'warning' | 'error' | 'neutral' | 'success' }> = {
-  transfer_in: { label: '转入', color: 'success' },
-  transfer_out: { label: '转出', color: 'neutral' },
-  suspend: { label: '休学', color: 'warning' },
-  resume: { label: '复学', color: 'primary' },
-  graduate: { label: '毕业', color: 'success' }
-}
+const TYPE_META = computed<Record<string, { label: string, color: 'primary' | 'neutral' | 'success' | 'warning' | 'error' }>>(() => ({
+  transfer_in: { label: s('转入'), color: 'success' },
+  transfer_out: { label: s('转出'), color: 'neutral' },
+  suspend: { label: s('休学'), color: 'warning' },
+  resume: { label: s('复学'), color: 'primary' },
+  graduate: { label: s('毕业'), color: 'success' }
+}))
 
 const TRANSITIONS: Record<string, string[]> = {
   active: ['suspend', 'transfer_out', 'graduate'],
@@ -50,7 +57,7 @@ const TRANSITIONS: Record<string, string[]> = {
 }
 
 const route = useRoute()
-useHead({ title: 'SMS 学籍异动' })
+useHead(() => ({ title: s('SMS 学籍异动') }))
 
 const studentQuery = ref('')
 const studentResults = ref<StudentOption[]>([])
@@ -68,24 +75,15 @@ const message = ref('')
 
 const classOptions = computed(() => classes.value.map(item => ({ label: item.name, value: String(item.id) })))
 const typeOptions = computed(() => {
-  const allowed = selectedStudent.value ? TRANSITIONS[selectedStudent.value.status] ?? [] : Object.keys(TYPE_META)
-  return allowed.map(value => ({ label: TYPE_META[value]?.label ?? value, value }))
+  const allowed = selectedStudent.value ? TRANSITIONS[selectedStudent.value.status] ?? [] : Object.keys(TYPE_META.value)
+  return allowed.map(value => ({ label: TYPE_META.value[value]?.label ?? value, value }))
 })
 
 let debounce: ReturnType<typeof setTimeout> | null = null
-watch(studentQuery, () => {
-  if (debounce) clearTimeout(debounce)
-  const text = studentQuery.value.trim()
-  if (!text) {
-    studentResults.value = []
-    return
-  }
-  debounce = setTimeout(() => void searchStudents(text), 250)
-})
 
 async function searchStudents(text: string): Promise<void> {
   try {
-    studentResults.value = await $fetch<StudentOption[]>('/api/modules/sms/students', {
+    studentResults.value = await requestFetch<StudentOption[]>('/api/modules/sms/students', {
       query: { q: text, limit: 8 }
     })
   } catch {
@@ -109,7 +107,7 @@ function clearStudent(): void {
 
 async function loadClasses(): Promise<void> {
   try {
-    classes.value = await $fetch<ClassRow[]>('/api/modules/sms/classes', { query: { limit: 200 } })
+    classes.value = await requestFetch<ClassRow[]>('/api/modules/sms/classes', { query: { limit: 200 } })
   } catch {
     classes.value = []
   }
@@ -119,11 +117,11 @@ async function loadMovements(studentId?: number): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    movements.value = await $fetch<MovementRow[]>('/api/modules/sms/students/movements', {
+    movements.value = await requestFetch<MovementRow[]>('/api/modules/sms/students/movements', {
       query: { studentId, limit: 100 }
     })
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '异动记录加载失败'
+    error.value = err instanceof Error ? err.message : s('异动记录加载失败')
   } finally {
     loading.value = false
   }
@@ -133,20 +131,20 @@ async function submit(): Promise<void> {
   error.value = ''
   message.value = ''
   if (!selectedStudent.value) {
-    error.value = '请先选择学生'
+    error.value = s('请先选择学生')
     return
   }
   if (!type.value) {
-    error.value = '请选择异动类型'
+    error.value = s('请选择异动类型')
     return
   }
   if (type.value === 'transfer_in' && !toClassId.value) {
-    error.value = '转入必须选择目标班级'
+    error.value = s('转入必须选择目标班级')
     return
   }
   submitting.value = true
   try {
-    const result = await $fetch<{ studentId: number, status: string, movementId: number }>(
+    const result = await requestFetch<{ studentId: number, status: string, movementId: number }>(
       '/api/modules/sms/students/movements',
       {
         method: 'POST',
@@ -159,35 +157,64 @@ async function submit(): Promise<void> {
         }
       }
     )
-    message.value = `异动已登记（#${result.movementId}），当前状态：${STATUS_LABELS[result.status] ?? result.status}`
+    message.value = s('异动已登记（#{p0}），当前状态：{p1}', { p0: result.movementId, p1: STATUS_LABELS.value[result.status] ?? result.status })
     selectedStudent.value = { ...selectedStudent.value, status: result.status, className: type.value === 'transfer_in' ? classes.value.find(item => String(item.id) === toClassId.value)?.name ?? selectedStudent.value.className : selectedStudent.value.className }
     type.value = TRANSITIONS[result.status]?.[0] ?? ''
     reason.value = ''
     await loadMovements(result.studentId)
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '异动登记失败'
+    error.value = err instanceof Error ? err.message : s('异动登记失败')
   } finally {
     submitting.value = false
   }
 }
 
-onMounted(async () => {
-  await loadClasses()
-  const initialId = Number(route.query.studentId)
-  if (Number.isSafeInteger(initialId) && initialId > 0) {
-    try {
-      const [student] = await $fetch<StudentOption[]>('/api/modules/sms/students', {
-        query: { studentId: initialId, limit: 1 }
-      })
-      if (student) chooseStudent(student)
-    } catch {
-      // 回填失败时退回全部流水。
-    }
-  }
-  if (!selectedStudent.value) await loadMovements()
-})
 onBeforeUnmount(() => {
   if (debounce) clearTimeout(debounce)
+})
+// Serialize the complete first view so hydration reuses the server response.
+const { data: initialState } = await useAsyncData(
+  `sms:page:students/movements:${ssrUser.value?.id ?? 'anonymous'}:${ssrRoute.path}:${JSON.stringify(ssrRoute.query)}`,
+  async () => {
+    await loadClasses()
+    const initialId = Number(route.query.studentId)
+    if (Number.isSafeInteger(initialId) && initialId > 0) {
+      const [student] = await requestFetch<StudentOption[]>('/api/modules/sms/students', {
+        query: { studentId: initialId, limit: 1 }
+      }).catch(() => [])
+      if (student) {
+        selectedStudent.value = student
+        type.value = TRANSITIONS[student.status]?.[0] ?? ''
+      }
+    }
+    await loadMovements(selectedStudent.value?.id)
+    return {
+      classes: classes.value,
+      selectedStudent: selectedStudent.value,
+      type: type.value,
+      movements: movements.value,
+      effectiveDate: effectiveDate.value,
+      error: error.value
+    }
+  }
+)
+if (initialState.value) {
+  classes.value = initialState.value.classes
+  selectedStudent.value = initialState.value.selectedStudent
+  type.value = initialState.value.type
+  movements.value = initialState.value.movements
+  effectiveDate.value = initialState.value.effectiveDate
+  error.value = initialState.value.error
+}
+
+watch(studentQuery, () => {
+  if (debounce) clearTimeout(debounce)
+  const text = studentQuery.value.trim()
+  if (!text) {
+    studentResults.value = []
+    return
+  }
+  debounce = setTimeout(() => void searchStudents(text), 250)
 })
 </script>
 
@@ -197,19 +224,19 @@ onBeforeUnmount(() => {
       <header class="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 class="text-lg font-semibold text-highlighted">
-            学籍异动
+            {{ s('学籍异动') }}
           </h1>
           <p class="mt-1 text-xs text-muted">
-            转入、转出、休学、复学、毕业都会写入不可覆盖的异动流水。
+            {{ s('转入、转出、休学、复学、毕业都会写入不可覆盖的异动流水。') }}
           </p>
         </div>
         <UButton
           size="xs"
           variant="ghost"
           icon="i-lucide-arrow-left"
-          to="/sms/students"
+          :to="localePath('/sms/students')"
         >
-          返回学生列表
+          {{ s('返回学生列表') }}
         </UButton>
       </header>
 
@@ -238,7 +265,7 @@ onBeforeUnmount(() => {
                 <span class="ml-1 font-mono text-xs text-muted">{{ selectedStudent.studentNo }}</span>
               </p>
               <p class="mt-0.5 text-xs text-muted">
-                {{ selectedStudent.className ?? '未分班' }} ·
+                {{ selectedStudent.className ?? s('未分班') }} ·
                 {{ STATUS_LABELS[selectedStudent.status] ?? selectedStudent.status }}
               </p>
             </div>
@@ -247,14 +274,14 @@ onBeforeUnmount(() => {
               variant="ghost"
               @click="clearStudent()"
             >
-              重新选择
+              {{ s('重新选择') }}
             </UButton>
           </div>
           <UInput
             v-else
             v-model="studentQuery"
             icon="i-lucide-search"
-            placeholder="搜索学生姓名或学号"
+            :placeholder="s('搜索学生姓名或学号')"
             class="w-full"
           />
           <ul
@@ -285,16 +312,16 @@ onBeforeUnmount(() => {
           class="grid gap-3 sm:grid-cols-2"
         >
           <label class="space-y-1 text-xs text-muted">
-            <span>异动类型</span>
+            <span>{{ s('异动类型') }}</span>
             <USelect
               v-model="type"
               :items="typeOptions"
               value-key="value"
-              placeholder="选择类型"
+              :placeholder="s('选择类型')"
             />
           </label>
           <label class="space-y-1 text-xs text-muted">
-            <span>生效日期</span>
+            <span>{{ s('生效日期') }}</span>
             <UInput
               v-model="effectiveDate"
               type="date"
@@ -304,19 +331,19 @@ onBeforeUnmount(() => {
             v-if="type === 'transfer_in'"
             class="space-y-1 text-xs text-muted"
           >
-            <span>目标班级</span>
+            <span>{{ s('目标班级') }}</span>
             <USelect
               v-model="toClassId"
               :items="classOptions"
               value-key="value"
-              placeholder="选择班级"
+              :placeholder="s('选择班级')"
             />
           </label>
           <label class="space-y-1 text-xs text-muted sm:col-span-2">
-            <span>原因/备注</span>
+            <span>{{ s('原因/备注') }}</span>
             <UInput
               v-model="reason"
-              placeholder="可选，最多 500 字"
+              :placeholder="s('可选，最多 500 字')"
             />
           </label>
         </div>
@@ -330,27 +357,27 @@ onBeforeUnmount(() => {
             :disabled="typeOptions.length === 0"
             @click="submit()"
           >
-            登记异动
+            {{ s('登记异动') }}
           </UButton>
           <span
             v-if="typeOptions.length === 0"
             class="text-xs text-muted"
           >
-            该学生当前状态没有可执行的异动
+            {{ s('该学生当前状态没有可执行的异动') }}
           </span>
         </div>
         <p
           v-else
           class="text-xs text-muted"
         >
-          先搜索并选择一名学生，再进行异动登记。
+          {{ s('先搜索并选择一名学生，再进行异动登记。') }}
         </p>
       </section>
 
       <section class="space-y-2">
         <div class="flex items-center justify-between">
           <h2 class="text-sm font-medium text-highlighted">
-            异动记录
+            {{ s('异动记录') }}
           </h2>
           <UButton
             size="xs"
@@ -359,7 +386,7 @@ onBeforeUnmount(() => {
             :loading="loading"
             @click="loadMovements(selectedStudent?.id)"
           >
-            刷新
+            {{ s('刷新') }}
           </UButton>
         </div>
 
@@ -378,7 +405,7 @@ onBeforeUnmount(() => {
           v-else-if="movements.length === 0"
           class="rounded-xl border border-default bg-default p-6 text-center text-sm text-muted"
         >
-          暂无学籍异动记录
+          {{ s('暂无学籍异动记录') }}
         </p>
 
         <div
@@ -387,7 +414,7 @@ onBeforeUnmount(() => {
         >
           <DashboardBusinessTable
             :items="movements"
-            :fields="[{ key: 'studentName', label: '学生', type: 'text' }, { key: 'type', label: '类型', type: 'text' }, { key: 'fromClassName', label: '班级变化', type: 'text' }, { key: 'effectiveDate', label: '生效日期', type: 'text' }, { key: 'reason', label: '原因', type: 'text' }]"
+            :fields="[{ key: 'studentName', label: s('学生'), type: 'text' }, { key: 'type', label: s('类型'), type: 'text' }, { key: 'fromClassName', label: s('班级变化'), type: 'text' }, { key: 'effectiveDate', label: s('生效日期'), type: 'text' }, { key: 'reason', label: s('原因'), type: 'text' }]"
           >
             <template #table-studentName="{ item: row }">
               <div class="px-3 py-2">

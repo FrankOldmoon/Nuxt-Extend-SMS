@@ -1,4 +1,4 @@
-import type { Component } from 'vue'
+import { defineAsyncComponent, markRaw, type Component } from 'vue'
 
 /**
  * Builds the chat component map from the module's own components folder.
@@ -8,7 +8,9 @@ import type { Component } from 'vue'
  * `sms/StudentTable.vue` → `sms.student-table`. Ids that are not in the server
  * catalog never reach the client, so extra entries are harmless.
  */
-const modules = import.meta.glob<{ default: Component }>('../components/sms/*.vue', { eager: true })
+// Load cards only when rendered. Eagerly importing this folder also imports
+// MessageList and ChatView back into their own setup dependency graph.
+const modules = import.meta.glob<{ default: Component }>('../components/sms/*.vue')
 
 function kebabCase(value: string): string {
   return value
@@ -19,10 +21,10 @@ function kebabCase(value: string): string {
 
 export function buildSmsChatComponentMap(): Record<string, Component> {
   const map: Record<string, Component> = {}
-  for (const [path, module] of Object.entries(modules)) {
+  for (const [path, load] of Object.entries(modules)) {
     const name = path.split('/').pop()?.replace(/\.vue$/, '')
     if (!name) continue
-    map[`sms.${kebabCase(name)}`] = module.default
+    map[`sms.${kebabCase(name)}`] = markRaw(defineAsyncComponent(async () => (await load()).default))
   }
   return map
 }

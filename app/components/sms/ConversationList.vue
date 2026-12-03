@@ -2,12 +2,13 @@
 import { useSmsConversations, type SmsConversationSummary } from '../../composables/useSmsChat'
 
 const route = useRoute()
-const { items, loading, refresh, remove, rename } = useSmsConversations()
+const localePath = useLocalePath()
+const { s, dateLocale } = useSmsLocale()
+const { items, loading, error, ready, refresh, remove, rename } = useSmsConversations()
 
 const editingId = ref<number | null>(null)
 const draftTitle = ref('')
 
-onMounted(refresh)
 watch(() => route.fullPath, () => void refresh())
 
 function isActive(item: SmsConversationSummary): boolean {
@@ -31,10 +32,10 @@ async function saveEdit(item: SmsConversationSummary): Promise<void> {
 }
 
 async function removeItem(item: SmsConversationSummary): Promise<void> {
-  if (import.meta.client && !window.confirm(`删除对话「${item.title}」？`)) return
+  if (import.meta.client && !window.confirm(s('删除对话「{title}」？', { title: item.title }))) return
   try {
     await remove(item.id)
-    if (isActive(item)) await navigateTo('/sms/chat')
+    if (isActive(item)) await navigateTo(localePath('/sms/chat'))
   } catch {
     await refresh()
   }
@@ -43,26 +44,28 @@ async function removeItem(item: SmsConversationSummary): Promise<void> {
 function formatDate(value: string): string {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return ''
-  return date.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })
+  return date.toLocaleDateString(dateLocale.value, { month: '2-digit', day: '2-digit', timeZone: 'Asia/Shanghai' })
 }
+
+await ready
 </script>
 
 <template>
   <div class="flex min-h-0 flex-1 flex-col">
     <div class="flex items-center justify-between px-3 pb-2 pt-4">
       <p class="text-[11px] font-medium uppercase tracking-wide text-muted">
-        对话
+        {{ s('对话') }}
       </p>
       <button
         type="button"
         class="flex items-center gap-1 rounded px-1.5 py-1 text-[11px] text-muted transition-colors hover:bg-elevated hover:text-highlighted"
-        @click="navigateTo('/sms/chat')"
+        @click="navigateTo(localePath('/sms/chat'))"
       >
         <UIcon
           name="i-lucide-square-pen"
           class="size-3.5"
         />
-        新建
+        {{ s('新建') }}
       </button>
     </div>
 
@@ -71,13 +74,19 @@ function formatDate(value: string): string {
         v-if="loading && items.length === 0"
         class="px-2 py-2 text-xs text-muted"
       >
-        加载中…
+        {{ s('加载中…') }}
+      </p>
+      <p
+        v-else-if="error && items.length === 0"
+        class="px-2 py-2 text-xs text-muted"
+      >
+        {{ s('对话列表加载失败，请稍后重试。') }}
       </p>
       <p
         v-else-if="items.length === 0"
         class="px-2 py-2 text-xs text-muted"
       >
-        还没有对话，点击「新建」开始。
+        {{ s('还没有对话，点击「新建」开始。') }}
       </p>
 
       <div
@@ -98,7 +107,7 @@ function formatDate(value: string): string {
         </template>
         <template v-else>
           <NuxtLink
-            :to="`/sms/chat/${item.id}`"
+            :to="localePath(`/sms/chat/${item.id}`)"
             class="min-w-0 flex-1 truncate"
             :title="item.title"
           >
@@ -108,7 +117,7 @@ function formatDate(value: string): string {
           <button
             type="button"
             class="hidden shrink-0 rounded p-0.5 text-muted hover:text-highlighted group-hover:block"
-            title="重命名"
+            :title="s('重命名')"
             @click.stop="startEdit(item)"
           >
             <UIcon
@@ -119,7 +128,7 @@ function formatDate(value: string): string {
           <button
             type="button"
             class="hidden shrink-0 rounded p-0.5 text-muted hover:text-red-500 group-hover:block"
-            title="删除"
+            :title="s('删除')"
             @click.stop="removeItem(item)"
           >
             <UIcon

@@ -17,7 +17,7 @@ import { classInContext } from './academics'
 import { canUseSms, requireSmsOrganization, type SmsActor } from './context'
 import { getStudent, studentScopeConditions } from './students'
 
-export const STUDENT_STATUSES = ['active', 'suspended', 'transferred', 'graduated'] as const
+export const STUDENT_STATUSES = ['active', 'suspended', 'transferred', 'graduated', 'withdrawn'] as const
 export type StudentStatus = typeof STUDENT_STATUSES[number]
 
 export const MOVEMENT_TYPES = ['transfer_in', 'transfer_out', 'suspend', 'resume', 'graduate'] as const

@@ -3,6 +3,8 @@ import type { SmsRecordField } from '../../composables/useSmsRecord'
 import type { SmsToolTable } from '../../composables/useSmsChat'
 import { exportSmsRowsCsv } from '../../composables/useSmsRecord'
 
+const { s } = useSmsLocale()
+
 /**
  * Chat component `sms.teacher-table`.
  *
@@ -26,9 +28,13 @@ interface TeacherPage {
 const props = defineProps<{
   query?: string
   limit?: number
+  teacherId?: number
+  userId?: number
 }>()
 
 const { can } = useSmsPermission()
+const requestFetch = useRequestFetch()
+const localePath = useLocalePath()
 const canEdit = computed(() => can('teachers', 'update'))
 
 const teachers = ref<TeacherRow[]>([])
@@ -41,8 +47,9 @@ const page = ref(1)
 const total = ref(0)
 const pageCount = ref(1)
 const selectedIds = ref<Set<string>>(new Set())
+const initialEdit = ref(false)
 
-const pageSize = computed(() => Math.min(Math.max(props.limit ?? 10, 5), 100))
+const pageSize = computed(() => Math.min(Math.max(props.limit ?? 10, 1), 100))
 
 function statusOf(value: unknown): number | undefined {
   if (!value || typeof value !== 'object') return undefined
@@ -65,38 +72,56 @@ function errorMessage(value: unknown): string {
   return '加载教师失败'
 }
 
+function queryScope() {
+  const clean = search.value.trim()
+  return {
+    page: page.value,
+    pageSize: pageSize.value,
+    sort: sortKey.value,
+    order: sortAsc.value ? 'asc' : 'desc',
+    id: props.teacherId,
+    userId: props.userId,
+    ...(clean ? { search: clean } : {})
+  }
+}
+function fetchTeachers(query = queryScope()) {
+  return requestFetch<TeacherPage>('/api/dashboard/data/teachers', { query })
+}
+
+function applyTeachers(response: TeacherPage | null | undefined) {
+  teachers.value = response?.items ?? []
+  total.value = response?.pagination?.total ?? teachers.value.length
+  pageCount.value = response?.pagination?.totalPages ?? Math.max(1, Math.ceil(total.value / pageSize.value))
+}
+
+let requestRevision = 0
 async function load(): Promise<void> {
+  const revision = ++requestRevision
+  const query = queryScope()
+  const isCurrent = () => revision === requestRevision && JSON.stringify(query) === JSON.stringify(queryScope())
   loading.value = true
   error.value = ''
   try {
-    const clean = search.value.trim()
-    const response = await $fetch<TeacherPage>('/api/dashboard/data/teachers', {
-      query: {
-        page: page.value,
-        pageSize: pageSize.value,
-        sort: sortKey.value,
-        order: sortAsc.value ? 'asc' : 'desc',
-        ...(clean ? { search: clean } : {})
-      }
-    })
-    teachers.value = Array.isArray(response.items) ? response.items : []
-    total.value = response.pagination?.total ?? teachers.value.length
-    pageCount.value = response.pagination?.totalPages ?? Math.max(1, Math.ceil(total.value / pageSize.value))
+    const result = await fetchTeachers(query)
+    if (isCurrent()) applyTeachers(result)
   } catch (value) {
-    error.value = errorMessage(value)
-    teachers.value = []
-    total.value = 0
-    pageCount.value = 1
+    if (isCurrent()) error.value = errorMessage(value)
   } finally {
-    loading.value = false
+    if (revision === requestRevision) loading.value = false
   }
 }
 
-onMounted(load)
+const initial = await useSmsCardData('teachers', fetchTeachers, {
+  search: search.value.trim(), id: props.teacherId, userId: props.userId,
+  page: page.value, pageSize: pageSize.value, sort: sortKey.value, order: sortAsc.value ? 'asc' : 'desc'
+})
+applyTeachers(initial.data.value)
+error.value = initial.error.value ? errorMessage(initial.error.value) : ''
+loading.value = false
+
 watch(() => props.query, (value) => {
   search.value = value ?? ''
   page.value = 1
-  void load()
 })
 
 let searchTimer: ReturnType<typeof setTimeout> | undefined
@@ -108,10 +133,11 @@ watch(search, () => {
   }, 300)
 })
 onBeforeUnmount(() => {
+  requestRevision++
   if (searchTimer) clearTimeout(searchTimer)
 })
 
-watch([sortKey, sortAsc], () => {
+watch([sortKey, sortAsc, pageSize, () => props.teacherId, () => props.userId], () => {
   page.value = 1
   void load()
 })
@@ -124,9 +150,9 @@ function goPage(next: number): void {
 
 const table = computed<SmsToolTable>(() => ({
   columns: [
-    { key: 'name', label: '姓名' },
-    { key: 'employeeNo', label: '工号' },
-    { key: 'userId', label: '用户 ID', format: 'number' }
+    { key: 'name', label: s('姓名') },
+    { key: 'employeeNo', label: s('工号') },
+    { key: 'userId', label: s('用户 ID'), format: 'number' }
   ],
   rows: teachers.value as unknown as Array<Record<string, unknown>>,
   total: total.value
@@ -156,29 +182,35 @@ const {
   detailLoading,
   detailError,
   saving,
+  unconfirmed,
   open: openRecord,
+  retryDetail,
   save: saveRecord
 } = useChatRecord({
   table: 'teachers',
   fallbackError: '加载教师详情失败',
-  onSaved: (item) => {
-    const index = teachers.value.findIndex(row => String(row.id) === String(item.id))
-    if (index < 0) return
-    teachers.value[index] = {
-      ...teachers.value[index]!,
-      name: typeof item.name === 'string' ? item.name : null,
-      employeeNo: typeof item.employeeNo === 'string' ? item.employeeNo : null
-    }
+  onSaved: (item, id) => {
+    const row = teachers.value.find(row => row.id === id)
+    if (!item) teachers.value = teachers.value.filter(row => row.id !== id)
+    else if (row) Object.assign(row, { name: item.name, employeeNo: item.employeeNo })
+    void load()
   }
 })
 
 const detailFields = computed<SmsRecordField[]>(() => [
-  { key: 'name', label: '姓名' },
-  { key: 'employeeNo', label: '工号' },
-  { key: 'userId', label: '用户 ID', type: 'number', editable: false, mask: true }
+  { key: 'name', label: s('姓名') },
+  { key: 'employeeNo', label: s('工号') },
+  { key: 'userId', label: s('用户 ID'), type: 'number', editable: false, mask: true }
 ])
 
+const profile = useSmsProfile()
 function handleRowClick(row: Record<string, unknown>): void {
+  void profile.open('teachers', Number(row.id), canEdit.value ? () => handleRowEdit(row) : undefined)
+}
+
+function handleRowEdit(row: Record<string, unknown>): void {
+  if (!canEdit.value) return
+  initialEdit.value = true
   void openRecord(Number(row.id))
 }
 </script>
@@ -189,19 +221,19 @@ function handleRowClick(row: Record<string, unknown>): void {
       <input
         v-model="search"
         type="search"
-        placeholder="搜索姓名或工号"
+        :placeholder="s('搜索姓名或工号')"
         class="h-7 min-w-0 flex-1 rounded-md border border-default bg-default px-2 text-xs text-highlighted outline-none focus:border-primary"
       >
       <select
         v-model="sortKey"
         class="h-7 rounded-md border border-default bg-default px-1.5 text-xs text-toned outline-none focus:border-primary"
-        aria-label="排序字段"
+        :aria-label="s('排序字段')"
       >
         <option value="name">
-          按姓名
+          {{ s('按姓名') }}
         </option>
         <option value="employeeNo">
-          按工号
+          {{ s('按工号') }}
         </option>
       </select>
       <UButton
@@ -209,7 +241,7 @@ function handleRowClick(row: Record<string, unknown>): void {
         variant="ghost"
         size="xs"
         :icon="sortAsc ? 'i-lucide-arrow-up-a-z' : 'i-lucide-arrow-down-z-a'"
-        :aria-label="sortAsc ? '升序' : '降序'"
+        :aria-label="sortAsc ? s('升序') : s('降序')"
         @click="sortAsc = !sortAsc"
       />
       <UButton
@@ -220,15 +252,15 @@ function handleRowClick(row: Record<string, unknown>): void {
         icon="i-lucide-file-down"
         @click="exportSelected"
       >
-        导出 {{ selectedRows.length }}
+        {{ s('导出') }} {{ selectedRows.length }}
       </UButton>
     </div>
 
     <div
-      v-if="loading"
+      v-if="loading && teachers.length === 0"
       class="space-y-1.5 rounded-lg border border-default p-2"
       aria-busy="true"
-      aria-label="正在加载教师"
+      :aria-label="s('正在加载教师')"
     >
       <div
         v-for="n in 3"
@@ -238,75 +270,67 @@ function handleRowClick(row: Record<string, unknown>): void {
     </div>
 
     <div
-      v-else-if="error"
+      v-else-if="error && teachers.length === 0"
       class="rounded-lg bg-red-50 px-2.5 py-1.5 text-xs text-red-700 dark:bg-red-950/40 dark:text-red-300"
     >
-      <p>{{ error }}</p>
+      <p>{{ s(error) }}</p>
       <div class="mt-1 flex gap-2">
         <button
           type="button"
           class="text-primary hover:underline"
           @click="load"
         >
-          重试
+          {{ s('重试') }}
         </button>
         <NuxtLink
-          to="/dashboard/teachers"
+          :to="localePath('/sms/apps/teachers')"
           class="text-primary hover:underline"
         >
-          在 Apps 中打开
+          {{ s('在 Apps 中打开') }}
         </NuxtLink>
       </div>
     </div>
 
     <template v-else>
-      <SmsResultTable
+      <p
+        v-if="error"
+        role="alert"
+        class="mb-2 text-xs text-error"
+      >
+        {{ s(error) }}
+      </p>
+      <SmsInteractiveTable
         :table="table"
+        :title="s('教师名单')"
         link-key="name"
         row-clickable
         selectable
+        :can-edit="canEdit"
         :selected="selectedIds"
+        :page="page"
+        :page-count="pageCount"
+        :loading="loading"
         @row-click="handleRowClick"
+        @row-edit="handleRowEdit"
         @toggle-row="toggleRow"
+        @page-change="goPage"
+        @refresh="load"
       />
-      <div
-        v-if="pageCount > 1"
-        class="mt-1.5 flex items-center justify-between text-[11px] text-muted"
-      >
-        <span>第 {{ page }} / {{ pageCount }} 页 · 共 {{ total }} 条</span>
-        <div class="flex gap-1">
-          <UButton
-            color="neutral"
-            variant="ghost"
-            size="xs"
-            :disabled="page <= 1"
-            @click="goPage(page - 1)"
-          >
-            上一页
-          </UButton>
-          <UButton
-            color="neutral"
-            variant="ghost"
-            size="xs"
-            :disabled="page >= pageCount"
-            @click="goPage(page + 1)"
-          >
-            下一页
-          </UButton>
-        </div>
-      </div>
     </template>
 
     <SmsRecordDialog
       v-model:open="dialogOpen"
-      :title="`教师详情 · ${selected?.name ?? ''}`"
+      :title="s('教师详情 · {name}', { name: selected?.name ?? '' })"
       :record="selected"
       :fields="detailFields"
       :loading="detailLoading"
       :can-edit="canEdit"
+      :initial-edit="initialEdit"
       :saving="saving"
-      :error="detailError"
+      :unconfirmed="unconfirmed"
+      :error="s(detailError)"
       @save="saveRecord"
+      @retry="retryDetail"
     />
   </div>
 </template>

@@ -1,5 +1,12 @@
 <script setup lang="ts">
-definePageMeta({ middleware: 'auth', layout: 'sms' })
+definePageMeta({ middleware: 'auth', layout: 'sms', key: 'sms-timetable' })
+
+const { s } = useSmsLocale()
+const localePath = useLocalePath()
+
+const requestFetch = useRequestFetch()
+const ssrUser = useAuth().user
+const ssrRoute = useRoute()
 
 interface EntryRow {
   id: number
@@ -40,15 +47,15 @@ interface SubjectRow { id: number, code: string, name: string }
 interface TermRow { id: number, name: string, startDate: string, endDate: string }
 interface TeacherRow { userId: number, name: string | null }
 
-const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
-const CONFLICT_LABELS: Record<string, string> = {
-  class: '班级时段',
-  teacher: '教师时段',
-  room: '教室时段',
-  duplicate: '重复登记'
-}
+const WEEKDAYS = computed(() => ([s('周一'), s('周二'), s('周三'), s('周四'), s('周五'), s('周六'), s('周日')]))
+const CONFLICT_LABELS = computed<Record<string, string>>(() => ({
+  class: s('班级时段'),
+  teacher: s('教师时段'),
+  room: s('教室时段'),
+  duplicate: s('重复登记')
+}))
 
-useHead({ title: 'SMS 课表编排' })
+useHead(() => ({ title: s('SMS 课表编排') }))
 
 const terms = ref<TermRow[]>([])
 const classes = ref<ClassRow[]>([])
@@ -58,7 +65,7 @@ const teachers = ref<TeacherRow[]>([])
 const termId = ref('')
 const classId = ref('')
 const status = ref('')
-const childId = ref<number | null>(null)
+const { selectedId: childId, ready: childrenReady } = useSmsChildren()
 const entries = ref<EntryRow[]>([])
 const substitutions = ref<SubstitutionRow[]>([])
 const loading = ref(false)
@@ -93,18 +100,18 @@ const termOptions = computed(() => terms.value.map(term => ({
 const classOptions = computed(() => classes.value.map(item => ({ label: item.name, value: String(item.id) })))
 const subjectOptions = computed(() => subjects.value.map(item => ({ label: `${item.name}（${item.code}）`, value: String(item.id) })))
 const teacherOptions = computed(() => teachers.value.map(item => ({
-  label: item.name ?? `用户 #${item.userId}`,
+  label: item.name ?? s('用户 #{p0}', { p0: item.userId }),
   value: String(item.userId)
 })))
-const weekdayOptions = WEEKDAYS.map((label, index) => ({ label, value: String(index + 1) }))
-const periodOptions = Array.from({ length: 12 }, (_, index) => ({ label: `第 ${index + 1} 节`, value: String(index + 1) }))
-const typeOptions = [
-  { label: '代课', value: 'substitute' },
-  { label: '调课', value: 'reschedule' }
-]
+const weekdayOptions = computed(() => (WEEKDAYS.value.map((label, index) => ({ label, value: String(index + 1) }))))
+const periodOptions = computed(() => Array.from({ length: 12 }, (_, index) => ({ label: s('第 {p0} 节', { p0: index + 1 }), value: String(index + 1) })))
+const typeOptions = computed(() => ([
+  { label: s('代课'), value: 'substitute' },
+  { label: s('调课'), value: 'reschedule' }
+]))
 
 const entryOptions = computed(() => entries.value.map(entry => ({
-  label: `${WEEKDAYS[entry.weekday - 1]} 第${entry.periodNo}节 · ${entry.className ?? '未命名班级'} ${entry.subjectName ?? ''}`.trim(),
+  label: s('{p0} 第{p1}节 · {p2} {p3}', { p0: WEEKDAYS.value[entry.weekday - 1], p1: entry.periodNo, p2: entry.className ?? s('未命名班级'), p3: entry.subjectName ?? '' }).trim(),
   value: String(entry.id)
 })))
 
@@ -114,20 +121,17 @@ const periodRows = computed(() => {
   return Array.from({ length: max }, (_, index) => index + 1)
 })
 
-function pad(value: number): string {
-  return String(value).padStart(2, '0')
-}
-
 function localDate(date = new Date()): string {
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date)
 }
 
 /** 取下一次该星期的日期，作为代课默认生效日。 */
 function nextDateForWeekday(weekday: number): string {
-  const now = new Date()
-  const current = now.getDay() === 0 ? 7 : now.getDay()
+  const schoolDate = new Date(`${localDate()}T00:00:00Z`)
+  const current = schoolDate.getUTCDay() === 0 ? 7 : schoolDate.getUTCDay()
   const diff = (weekday - current + 7) % 7
-  return localDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() + diff))
+  schoolDate.setUTCDate(schoolDate.getUTCDate() + diff)
+  return schoolDate.toISOString().slice(0, 10)
 }
 
 function cellEntries(weekday: number, period: number): EntryRow[] {
@@ -144,20 +148,20 @@ function errorText(value: unknown): string {
       if (typeof direct === 'string') raw = direct
     }
   }
-  if (!raw) return '操作失败，请稍后重试'
+  if (!raw) return s('操作失败，请稍后重试')
   const conflict = /conflict: (.+)$/.exec(raw)
   if (conflict?.[1]) {
-    return `冲突：${conflict[1].split(',').map(item => CONFLICT_LABELS[item.trim()] ?? item.trim()).join('、')}`
+    return s('冲突：{p0}', { p0: conflict[1].split(',').map(item => CONFLICT_LABELS.value[item.trim()] ?? item.trim()).join('、') })
   }
   return raw
 }
 
 async function loadOptions(): Promise<void> {
   const [termRows, classRows, subjectRows, teacherPage] = await Promise.all([
-    $fetch<TermRow[]>('/api/modules/sms/terms', { query: { limit: 100 } }).catch(() => []),
-    $fetch<ClassRow[]>('/api/modules/sms/classes', { query: { limit: 200 } }).catch(() => []),
-    $fetch<SubjectRow[]>('/api/modules/sms/subjects', { query: { limit: 200 } }).catch(() => []),
-    $fetch<{ items: TeacherRow[] }>('/api/dashboard/data/teachers', { query: { pageSize: 100 } }).catch(() => ({ items: [] }))
+    requestFetch<TermRow[]>('/api/modules/sms/terms', { query: { limit: 100 } }).catch(() => []),
+    requestFetch<ClassRow[]>('/api/modules/sms/classes', { query: { limit: 200 } }).catch(() => []),
+    requestFetch<SubjectRow[]>('/api/modules/sms/subjects', { query: { limit: 200 } }).catch(() => []),
+    requestFetch<{ items: TeacherRow[] }>('/api/dashboard/data/teachers', { query: { pageSize: 100 } }).catch(() => ({ items: [] }))
   ])
   terms.value = termRows
   classes.value = classRows
@@ -173,7 +177,7 @@ async function loadEntries(): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    entries.value = await $fetch<EntryRow[]>('/api/modules/sms/timetable', {
+    entries.value = await requestFetch<EntryRow[]>('/api/modules/sms/timetable', {
       query: {
         termId: termId.value || undefined,
         classId: classId.value || undefined,
@@ -192,7 +196,7 @@ async function loadEntries(): Promise<void> {
 
 async function loadSubstitutions(): Promise<void> {
   try {
-    substitutions.value = await $fetch<SubstitutionRow[]>('/api/modules/sms/timetable/substitutions', {
+    substitutions.value = await requestFetch<SubstitutionRow[]>('/api/modules/sms/timetable/substitutions', {
       query: {
         classId: classId.value || undefined,
         limit: 100
@@ -207,12 +211,12 @@ async function addEntry(): Promise<void> {
   error.value = ''
   message.value = ''
   if (!form.classId) {
-    error.value = '请选择班级'
+    error.value = s('请选择班级')
     return
   }
   saving.value = true
   try {
-    await $fetch('/api/modules/sms/timetable', {
+    await requestFetch('/api/modules/sms/timetable', {
       method: 'POST',
       body: {
         termId: form.termId ? Number(form.termId) : undefined,
@@ -224,7 +228,7 @@ async function addEntry(): Promise<void> {
         room: form.room.trim() || undefined
       }
     })
-    message.value = '已新增课表条目；发布后学生与家长可见。'
+    message.value = s('已新增课表条目；发布后学生与家长可见。')
     await loadEntries()
     await loadSubstitutions()
   } catch (value) {
@@ -239,14 +243,14 @@ async function publish(): Promise<void> {
   message.value = ''
   publishing.value = true
   try {
-    const result = await $fetch<{ published: number }>('/api/modules/sms/timetable/publish', {
+    const result = await requestFetch<{ published: number }>('/api/modules/sms/timetable/publish', {
       method: 'POST',
       body: {
         termId: termId.value ? Number(termId.value) : undefined,
         classId: classId.value ? Number(classId.value) : undefined
       }
     })
-    message.value = `已发布 ${result.published} 条课表`
+    message.value = s('已发布 {p0} 条课表', { p0: result.published })
     await loadEntries()
   } catch (value) {
     error.value = errorText(value)
@@ -259,20 +263,20 @@ async function createSubstitution(): Promise<void> {
   error.value = ''
   message.value = ''
   if (!sub.entryId) {
-    error.value = '请选择要调整的课表条目'
+    error.value = s('请选择要调整的课表条目')
     return
   }
   if (!sub.date) {
-    error.value = '请选择生效日期'
+    error.value = s('请选择生效日期')
     return
   }
   if (sub.type === 'substitute' && !sub.substituteUserId) {
-    error.value = '代课必须选择代课教师'
+    error.value = s('代课必须选择代课教师')
     return
   }
   saving.value = true
   try {
-    await $fetch('/api/modules/sms/timetable/substitutions', {
+    await requestFetch('/api/modules/sms/timetable/substitutions', {
       method: 'POST',
       body: {
         entryId: Number(sub.entryId),
@@ -283,7 +287,7 @@ async function createSubstitution(): Promise<void> {
         reason: sub.reason.trim() || undefined
       }
     })
-    message.value = '已登记调课/代课记录'
+    message.value = s('已登记调课/代课记录')
     sub.room = ''
     sub.reason = ''
     await loadSubstitutions()
@@ -294,34 +298,64 @@ async function createSubstitution(): Promise<void> {
   }
 }
 
+await childrenReady
+
+// Serialize the complete first view so hydration reuses the server response.
+const { data: initialState } = await useAsyncData(
+  `sms:page:timetable/index:${ssrUser.value?.id ?? 'anonymous'}:${ssrRoute.path}:${JSON.stringify(ssrRoute.query)}:${childId.value ?? 'all'}`,
+  async () => {
+    await loadOptions()
+    if (!sub.date) sub.date = localDate()
+    await Promise.all([loadEntries(), loadSubstitutions()])
+    return {
+      terms: terms.value,
+      classes: classes.value,
+      subjects: subjects.value,
+      teachers: teachers.value,
+      termId: termId.value,
+      entries: entries.value,
+      substitutions: substitutions.value,
+      error: error.value,
+      formTermId: form.termId,
+      subDate: sub.date
+    }
+  }
+)
+if (initialState.value) {
+  terms.value = initialState.value.terms
+  classes.value = initialState.value.classes
+  subjects.value = initialState.value.subjects
+  teachers.value = initialState.value.teachers
+  termId.value = initialState.value.termId
+  entries.value = initialState.value.entries
+  substitutions.value = initialState.value.substitutions
+  error.value = initialState.value.error
+  form.termId = initialState.value.formTermId
+  sub.date = initialState.value.subDate
+}
+
 watch([termId, classId, status], () => {
   void loadEntries()
   void loadSubstitutions()
 })
 watch(childId, () => void loadEntries())
-
 watch(() => sub.entryId, () => {
   const entry = entries.value.find(item => String(item.id) === sub.entryId)
   if (entry) sub.date = nextDateForWeekday(entry.weekday)
-})
-
-onMounted(async () => {
-  await loadOptions()
-  if (!sub.date) sub.date = localDate()
-  await Promise.all([loadEntries(), loadSubstitutions()])
 })
 </script>
 
 <template>
   <div class="min-h-0 flex-1 overflow-y-auto p-4">
     <div class="mx-auto max-w-6xl space-y-4">
+      <NuxtLink :to="localePath('/sms/timetables')" class="text-primary underline">{{ s('课程表') }}</NuxtLink>
       <header class="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 class="text-lg font-semibold text-highlighted">
-            课表编排
+            {{ s('课表编排') }}
           </h1>
           <p class="mt-1 text-xs text-muted">
-            同一学期内自动校验班级、教师、教室时间冲突；草案发布后学生与家长可见。
+            {{ s('同一学期内自动校验班级、教师、教室时间冲突；草案发布后学生与家长可见。') }}
           </p>
         </div>
         <div class="flex items-center gap-2">
@@ -332,7 +366,7 @@ onMounted(async () => {
             :loading="loading"
             @click="loadEntries()"
           >
-            刷新
+            {{ s('刷新') }}
           </UButton>
           <UButton
             size="xs"
@@ -340,7 +374,7 @@ onMounted(async () => {
             :loading="publishing"
             @click="publish()"
           >
-            发布课表
+            {{ s('发布课表') }}
           </UButton>
         </div>
       </header>
@@ -361,31 +395,31 @@ onMounted(async () => {
       <section class="space-y-3 rounded-xl border border-default bg-default p-4">
         <div class="grid gap-3 sm:grid-cols-3">
           <label class="space-y-1 text-xs text-muted">
-            <span>学期</span>
+            <span>{{ s('学期') }}</span>
             <USelect
               v-model="termId"
               :items="termOptions"
               value-key="value"
-              placeholder="选择学期"
+              :placeholder="s('选择学期')"
             />
           </label>
           <label class="space-y-1 text-xs text-muted">
-            <span>班级</span>
+            <span>{{ s('班级') }}</span>
             <USelect
               :model-value="classId || '__all__'"
-              :items="[{ label: '全部可见班级', value: '__all__' }, ...classOptions]"
+              :items="[{ label: s('全部可见班级'), value: '__all__' }, ...classOptions]"
               value-key="value"
               @update:model-value="classId = $event === '__all__' ? '' : String($event)"
             />
           </label>
           <label class="space-y-1 text-xs text-muted">
-            <span>状态</span>
+            <span>{{ s('状态') }}</span>
             <USelect
               :model-value="status || '__all__'"
               :items="[
-                { label: '全部状态', value: '__all__' },
-                { label: '草稿', value: 'draft' },
-                { label: '已发布', value: 'published' }
+                { label: s('全部状态'), value: '__all__' },
+                { label: s('草稿'), value: 'draft' },
+                { label: s('已发布'), value: 'published' }
               ]"
               value-key="value"
               @update:model-value="status = $event === '__all__' ? '' : String($event)"
@@ -397,7 +431,7 @@ onMounted(async () => {
 
       <section class="space-y-2">
         <h2 class="text-sm font-medium text-highlighted">
-          周课表
+          {{ s('周课表') }}
         </h2>
         <div
           v-if="loading && entries.length === 0"
@@ -413,7 +447,7 @@ onMounted(async () => {
           v-else-if="entries.length === 0"
           class="rounded-xl border border-default bg-default p-6 text-center text-sm text-muted"
         >
-          当前筛选条件下暂无课表
+          {{ s('当前筛选条件下暂无课表') }}
         </p>
         <div
           v-else
@@ -423,7 +457,7 @@ onMounted(async () => {
             <thead class="bg-elevated/50 text-muted">
               <tr>
                 <th class="w-16 px-2 py-2 font-medium">
-                  节次
+                  {{ s('节次') }}
                 </th>
                 <th
                   v-for="label in WEEKDAYS"
@@ -441,7 +475,7 @@ onMounted(async () => {
                 class="border-t border-default align-top"
               >
                 <td class="px-2 py-2 text-muted">
-                  第{{ period }}节
+                  {{ s('第 {p0} 节', { p0: period }) }}
                 </td>
                 <td
                   v-for="weekday in 7"
@@ -455,10 +489,10 @@ onMounted(async () => {
                     :class="entry.status === 'published' ? 'border-success/30 bg-success/5' : 'border-default bg-elevated/40'"
                   >
                     <p class="truncate font-medium text-highlighted">
-                      {{ entry.subjectName ?? entry.className ?? '未命名课程' }}
+                      {{ entry.subjectName ?? entry.className ?? s('未命名课程') }}
                     </p>
                     <p class="truncate text-[11px] text-muted">
-                      {{ entry.className ?? '未分班' }}
+                      {{ entry.className ?? s('未分班') }}
                       <span v-if="entry.teacherName"> · {{ entry.teacherName }}</span>
                       <span v-if="entry.room"> · {{ entry.room }}</span>
                     </p>
@@ -476,47 +510,47 @@ onMounted(async () => {
 
       <section class="space-y-3 rounded-xl border border-default bg-default p-4">
         <h2 class="text-sm font-medium text-highlighted">
-          新增课表条目
+          {{ s('新增课表条目') }}
         </h2>
         <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <label class="space-y-1 text-xs text-muted">
-            <span>学期</span>
+            <span>{{ s('学期') }}</span>
             <USelect
               v-model="form.termId"
               :items="termOptions"
               value-key="value"
-              placeholder="选择学期"
+              :placeholder="s('选择学期')"
             />
           </label>
           <label class="space-y-1 text-xs text-muted">
-            <span>班级 *</span>
+            <span>{{ s('班级 *') }}</span>
             <USelect
               v-model="form.classId"
               :items="classOptions"
               value-key="value"
-              placeholder="选择班级"
+              :placeholder="s('选择班级')"
             />
           </label>
           <label class="space-y-1 text-xs text-muted">
-            <span>科目</span>
+            <span>{{ s('科目') }}</span>
             <USelect
               v-model="form.subjectId"
               :items="subjectOptions"
               value-key="value"
-              placeholder="选择科目"
+              :placeholder="s('选择科目')"
             />
           </label>
           <label class="space-y-1 text-xs text-muted">
-            <span>任课教师</span>
+            <span>{{ s('任课教师') }}</span>
             <USelect
               v-model="form.teacherUserId"
               :items="teacherOptions"
               value-key="value"
-              placeholder="选择教师"
+              :placeholder="s('选择教师')"
             />
           </label>
           <label class="space-y-1 text-xs text-muted">
-            <span>星期</span>
+            <span>{{ s('星期') }}</span>
             <USelect
               v-model="form.weekday"
               :items="weekdayOptions"
@@ -524,7 +558,7 @@ onMounted(async () => {
             />
           </label>
           <label class="space-y-1 text-xs text-muted">
-            <span>节次</span>
+            <span>{{ s('节次') }}</span>
             <USelect
               v-model="form.periodNo"
               :items="periodOptions"
@@ -532,10 +566,10 @@ onMounted(async () => {
             />
           </label>
           <label class="space-y-1 text-xs text-muted">
-            <span>教室</span>
+            <span>{{ s('教室') }}</span>
             <UInput
               v-model="form.room"
-              placeholder="例如 A101"
+              :placeholder="s('例如 A101')"
               class="w-full"
             />
           </label>
@@ -546,7 +580,7 @@ onMounted(async () => {
               icon="i-lucide-plus"
               @click="addEntry()"
             >
-              新增课程
+              {{ s('新增课程') }}
             </UButton>
           </div>
         </div>
@@ -555,24 +589,24 @@ onMounted(async () => {
       <section class="space-y-3 rounded-xl border border-default bg-default p-4">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <h2 class="text-sm font-medium text-highlighted">
-            调课 / 代课登记
+            {{ s('调课 / 代课登记') }}
           </h2>
           <span class="text-xs text-muted">
-            冲突校验：同一时段代课教师不可重复
+            {{ s('冲突校验：同一时段代课教师不可重复') }}
           </span>
         </div>
         <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <label class="space-y-1 text-xs text-muted">
-            <span>课表条目 *</span>
+            <span>{{ s('课表条目 *') }}</span>
             <USelect
               v-model="sub.entryId"
               :items="entryOptions"
               value-key="value"
-              placeholder="选择课程"
+              :placeholder="s('选择课程')"
             />
           </label>
           <label class="space-y-1 text-xs text-muted">
-            <span>生效日期 *</span>
+            <span>{{ s('生效日期 *') }}</span>
             <UInput
               v-model="sub.date"
               type="date"
@@ -580,7 +614,7 @@ onMounted(async () => {
             />
           </label>
           <label class="space-y-1 text-xs text-muted">
-            <span>类型</span>
+            <span>{{ s('类型') }}</span>
             <USelect
               v-model="sub.type"
               :items="typeOptions"
@@ -588,27 +622,27 @@ onMounted(async () => {
             />
           </label>
           <label class="space-y-1 text-xs text-muted">
-            <span>代课教师</span>
+            <span>{{ s('代课教师') }}</span>
             <USelect
               v-model="sub.substituteUserId"
               :items="teacherOptions"
               value-key="value"
-              placeholder="选择代课教师"
+              :placeholder="s('选择代课教师')"
             />
           </label>
           <label class="space-y-1 text-xs text-muted">
-            <span>调整教室</span>
+            <span>{{ s('调整教室') }}</span>
             <UInput
               v-model="sub.room"
-              placeholder="留空沿用原教室"
+              :placeholder="s('留空沿用原教室')"
               class="w-full"
             />
           </label>
           <label class="space-y-1 text-xs text-muted sm:col-span-2">
-            <span>原因</span>
+            <span>{{ s('原因') }}</span>
             <UInput
               v-model="sub.reason"
-              placeholder="例如 教师公出"
+              :placeholder="s('例如 教师公出')"
               class="w-full"
             />
           </label>
@@ -619,7 +653,7 @@ onMounted(async () => {
               icon="i-lucide-calendar-clock"
               @click="createSubstitution()"
             >
-              登记
+              {{ s('登记') }}
             </UButton>
           </div>
         </div>
@@ -628,7 +662,7 @@ onMounted(async () => {
           v-if="substitutions.length === 0"
           class="rounded-lg border border-dashed border-default px-3 py-4 text-center text-xs text-muted"
         >
-          暂无调课/代课记录
+          {{ s('暂无调课/代课记录') }}
         </div>
         <div
           v-else
@@ -636,7 +670,7 @@ onMounted(async () => {
         >
           <DashboardBusinessTable
             :items="substitutions"
-            :fields="[{ key: 'date', label: '日期', type: 'text' }, { key: 'className', label: '课程', type: 'text' }, { key: 'type', label: '类型', type: 'text' }, { key: 'teacherName', label: '原教师', type: 'text' }, { key: 'substituteName', label: '代课教师', type: 'text' }, { key: 'room', label: '教室', type: 'text' }, { key: 'reason', label: '原因', type: 'text' }]"
+            :fields="[{ key: 'date', label: s('日期'), type: 'text' }, { key: 'className', label: s('课程'), type: 'text' }, { key: 'type', label: s('类型'), type: 'text' }, { key: 'teacherName', label: s('原教师'), type: 'text' }, { key: 'substituteName', label: s('代课教师'), type: 'text' }, { key: 'room', label: s('教室'), type: 'text' }, { key: 'reason', label: s('原因'), type: 'text' }]"
           >
             <template #table-date="{ item: row }">
               <div class="px-3 py-2 text-xs text-toned">
@@ -646,10 +680,10 @@ onMounted(async () => {
             <template #table-className="{ item: row }">
               <div class="px-3 py-2">
                 <p class="text-highlighted">
-                  {{ row.className ?? `#${row.classId}` }} · {{ row.subjectName ?? '未命名课程' }}
+                  {{ row.className ?? `#${row.classId}` }} · {{ row.subjectName ?? s('未命名课程') }}
                 </p>
                 <p class="text-xs text-muted">
-                  {{ WEEKDAYS[row.weekday - 1] }} 第{{ row.periodNo }}节
+                  {{ WEEKDAYS[row.weekday - 1] }} {{ s('第 {p0} 节', { p0: row.periodNo }) }}
                 </p>
               </div>
             </template>
@@ -660,7 +694,7 @@ onMounted(async () => {
                   variant="soft"
                   size="sm"
                 >
-                  {{ row.type === 'substitute' ? '代课' : '调课' }}
+                  {{ row.type === 'substitute' ? s('代课') : s('调课') }}
                 </UBadge>
               </div>
             </template>
@@ -676,7 +710,7 @@ onMounted(async () => {
             </template>
             <template #table-room="{ item: row }">
               <div class="px-3 py-2 text-xs text-toned">
-                {{ row.room ?? '沿用原教室' }}
+                {{ row.room ?? s('沿用原教室') }}
               </div>
             </template>
             <template #table-reason="{ item: row }">

@@ -21,7 +21,7 @@ import {
   smsStudents,
   smsTeacherAssignments
 } from './database/schema'
-import { canUseSms, isSmsAdmin, requireSmsOrganization, type SmsActor } from './context'
+import { hasSmsRole, canUseSms, isSmsAdmin, requireSmsOrganization, type SmsActor } from './context'
 import { getStudent } from './students'
 import { guardianStudentIds } from './guardians'
 import { notifyLeaveDecided, notifyLeaveSubmitted } from './notifications'
@@ -685,7 +685,7 @@ export async function listLeaveRequests(actor: SmsActor, options: LeaveListQuery
   if (!hasSchoolWideLeave(actor)) {
     const [classIds, childIds] = await Promise.all([
       scopedLeaveClassIds(actor),
-      actor.roleName === 'guardian' ? guardianStudentIds(actor) : Promise.resolve([])
+      hasSmsRole(actor.roleName, 'guardian') ? guardianStudentIds(actor) : Promise.resolve([])
     ])
     const visible = [eq(smsLeaveRequests.applicantUserId, actor.userId)]
     if (childIds.length) visible.push(inArray(smsLeaveRequests.studentId, childIds))

@@ -19,7 +19,7 @@ import {
   smsTimetableEntries,
   smsTimetableSubstitutions
 } from './database/schema'
-import { canUseSms, isSmsAdmin, requireSmsOrganization, type SmsActor } from './context'
+import { hasSmsRole, canUseSms, isSmsAdmin, requireSmsOrganization, type SmsActor } from './context'
 import { assertSubjectInContext, assertTermInContext } from './academics'
 import { guardianStudentIds, resolveGuardianStudentId } from './guardians'
 
@@ -237,7 +237,7 @@ export function canPublishTimetable(actor: SmsActor): boolean {
 }
 
 function isStudentFacing(actor: SmsActor): boolean {
-  return actor.roleName === 'student' || actor.roleName === 'guardian'
+  return hasSmsRole(actor.roleName, 'student') || hasSmsRole(actor.roleName, 'guardian')
 }
 
 /** `null` means whole organization; otherwise the classes the actor can see. */
@@ -245,7 +245,7 @@ export async function scopedTimetableClassIds(actor: SmsActor): Promise<number[]
   if (isSmsAdmin(actor) || hasPermission(actor, 'sms.timetable.all')) return null
   const organizationId = requireSmsOrganization(actor)
 
-  if (actor.roleName === 'student') {
+  if (hasSmsRole(actor.roleName, 'student')) {
     const [row] = await db.select({ classId: smsStudents.classId }).from(smsStudents)
       .where(and(
         eq(smsStudents.organizationId, organizationId),
@@ -256,7 +256,7 @@ export async function scopedTimetableClassIds(actor: SmsActor): Promise<number[]
     return row?.classId ? [row.classId] : []
   }
 
-  if (actor.roleName === 'guardian') {
+  if (hasSmsRole(actor.roleName, 'guardian')) {
     const studentIds = await guardianStudentIds(actor)
     if (studentIds.length === 0) return []
     const rows = await db.select({ classId: smsStudents.classId }).from(smsStudents)
@@ -301,7 +301,7 @@ export async function listTimetable(actor: SmsActor, options: TimetableListQuery
   }
   if (isStudentFacing(actor)) {
     conditions.push(eq(smsTimetableEntries.status, 'published'))
-    if (actor.roleName === 'guardian' && options.studentId !== undefined && options.studentId !== null && options.studentId !== '') {
+    if (hasSmsRole(actor.roleName, 'guardian') && options.studentId !== undefined && options.studentId !== null && options.studentId !== '') {
       // 家长切换子女后只看该子女班级的课表。
       const studentId = await resolveGuardianStudentId(actor, options.studentId)
       if (studentId !== null) {

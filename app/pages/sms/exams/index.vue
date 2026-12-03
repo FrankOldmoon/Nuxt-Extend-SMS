@@ -1,5 +1,11 @@
 <script setup lang="ts">
-definePageMeta({ middleware: 'auth', layout: 'sms' })
+definePageMeta({ middleware: 'auth', layout: 'sms', key: 'sms-exams' })
+
+const { s, dateLocale } = useSmsLocale()
+
+const requestFetch = useRequestFetch()
+const ssrUser = useAuth().user
+const ssrRoute = useRoute()
 
 interface ExamRow {
   id: number
@@ -39,25 +45,25 @@ interface SubjectRow { id: number, code: string, name: string }
 interface TermRow { id: number, name: string, startDate: string, endDate: string }
 interface TeacherRow { userId: number, name: string | null }
 
-const EXAM_TYPES = [
-  { label: '平时', value: 'regular' },
-  { label: '期中', value: 'midterm' },
-  { label: '期末', value: 'final' },
-  { label: '小测', value: 'quiz' },
-  { label: '其他', value: 'other' }
-]
-const EXAM_STATUS_LABELS: Record<string, string> = {
-  draft: '草稿',
-  published: '已发布',
-  closed: '已归档'
-}
-const CONFLICT_LABELS: Record<string, string> = {
-  exam: '同一考试时段',
-  room: '考场时段',
-  invigilator: '监考教师时段'
-}
+const EXAM_TYPES = computed(() => ([
+  { label: s('平时'), value: 'regular' },
+  { label: s('期中'), value: 'midterm' },
+  { label: s('期末'), value: 'final' },
+  { label: s('小测'), value: 'quiz' },
+  { label: s('其他'), value: 'other' }
+]))
+const EXAM_STATUS_LABELS = computed<Record<string, string>>(() => ({
+  draft: s('草稿'),
+  published: s('已发布'),
+  closed: s('已归档')
+}))
+const CONFLICT_LABELS = computed<Record<string, string>>(() => ({
+  exam: s('同一考试时段'),
+  room: s('考场时段'),
+  invigilator: s('监考教师时段')
+}))
 
-useHead({ title: 'SMS 考试编排' })
+useHead(() => ({ title: s('SMS 考试编排') }))
 
 const terms = ref<TermRow[]>([])
 const classes = ref<ClassRow[]>([])
@@ -100,7 +106,7 @@ const termOptions = computed(() => terms.value.map(term => ({
 const classOptions = computed(() => classes.value.map(item => ({ label: item.name, value: String(item.id) })))
 const subjectOptions = computed(() => subjects.value.map(item => ({ label: `${item.name}（${item.code}）`, value: String(item.id) })))
 const teacherOptions = computed(() => teachers.value.map(item => ({
-  label: item.name ?? `用户 #${item.userId}`,
+  label: item.name ?? s('用户 #{p0}', { p0: item.userId }),
   value: String(item.userId)
 })))
 const examOptions = computed(() => exams.value.map(exam => ({
@@ -108,18 +114,14 @@ const examOptions = computed(() => exams.value.map(exam => ({
   value: String(exam.id)
 })))
 
-function pad(value: number): string {
-  return String(value).padStart(2, '0')
-}
-
 function localDate(date = new Date()): string {
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date)
 }
 
 function formatTime(value: string): string {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return value
-  return date.toLocaleString('zh-CN', { hour12: false })
+  return date.toLocaleString(dateLocale.value, { hour12: false, timeZone: 'Asia/Shanghai' })
 }
 
 function toIso(value: string): string | undefined {
@@ -138,20 +140,20 @@ function errorText(value: unknown): string {
       if (typeof direct === 'string') raw = direct
     }
   }
-  if (!raw) return '操作失败，请稍后重试'
+  if (!raw) return s('操作失败，请稍后重试')
   const conflict = /conflict: (.+)$/.exec(raw)
   if (conflict?.[1]) {
-    return `冲突：${conflict[1].split(',').map(item => CONFLICT_LABELS[item.trim()] ?? item.trim()).join('、')}`
+    return s('冲突：{p0}', { p0: conflict[1].split(',').map(item => CONFLICT_LABELS.value[item.trim()] ?? item.trim()).join('、') })
   }
   return raw
 }
 
 async function loadOptions(): Promise<void> {
   const [termRows, classRows, subjectRows, teacherPage] = await Promise.all([
-    $fetch<TermRow[]>('/api/modules/sms/terms', { query: { limit: 100 } }).catch(() => []),
-    $fetch<ClassRow[]>('/api/modules/sms/classes', { query: { limit: 200 } }).catch(() => []),
-    $fetch<SubjectRow[]>('/api/modules/sms/subjects', { query: { limit: 200 } }).catch(() => []),
-    $fetch<{ items: TeacherRow[] }>('/api/dashboard/data/teachers', { query: { pageSize: 100 } }).catch(() => ({ items: [] }))
+    requestFetch<TermRow[]>('/api/modules/sms/terms', { query: { limit: 100 } }).catch(() => []),
+    requestFetch<ClassRow[]>('/api/modules/sms/classes', { query: { limit: 200 } }).catch(() => []),
+    requestFetch<SubjectRow[]>('/api/modules/sms/subjects', { query: { limit: 200 } }).catch(() => []),
+    requestFetch<{ items: TeacherRow[] }>('/api/dashboard/data/teachers', { query: { pageSize: 100 } }).catch(() => ({ items: [] }))
   ])
   terms.value = termRows
   classes.value = classRows
@@ -167,7 +169,7 @@ async function loadExams(): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    exams.value = await $fetch<ExamRow[]>('/api/modules/sms/exams', {
+    exams.value = await requestFetch<ExamRow[]>('/api/modules/sms/exams', {
       query: {
         termId: termId.value || undefined,
         classId: classId.value || undefined,
@@ -185,7 +187,7 @@ async function loadExams(): Promise<void> {
 
 async function loadSessions(): Promise<void> {
   try {
-    sessions.value = await $fetch<SessionRow[]>('/api/modules/sms/exams/sessions', {
+    sessions.value = await requestFetch<SessionRow[]>('/api/modules/sms/exams/sessions', {
       query: {
         classId: classId.value || undefined,
         status: 'scheduled',
@@ -201,16 +203,16 @@ async function createExam(): Promise<void> {
   error.value = ''
   message.value = ''
   if (!examForm.name.trim()) {
-    error.value = '请填写考试名称'
+    error.value = s('请填写考试名称')
     return
   }
   if (!examForm.classId) {
-    error.value = '请选择班级'
+    error.value = s('请选择班级')
     return
   }
   saving.value = true
   try {
-    await $fetch('/api/modules/sms/exams', {
+    await requestFetch('/api/modules/sms/exams', {
       method: 'POST',
       body: {
         name: examForm.name.trim(),
@@ -222,7 +224,7 @@ async function createExam(): Promise<void> {
         fullScore: Number(examForm.fullScore) || 100
       }
     })
-    message.value = '考试已创建，可继续登记考场与监考'
+    message.value = s('考试已创建，可继续登记考场与监考')
     examForm.name = ''
     await loadExams()
   } catch (value) {
@@ -236,26 +238,26 @@ async function createSession(): Promise<void> {
   error.value = ''
   message.value = ''
   if (!sessionForm.examId) {
-    error.value = '请选择考试'
+    error.value = s('请选择考试')
     return
   }
   if (!sessionForm.room.trim()) {
-    error.value = '请填写考场'
+    error.value = s('请填写考场')
     return
   }
   const startsAt = toIso(sessionForm.startsAt)
   const endsAt = toIso(sessionForm.endsAt)
   if (!startsAt || !endsAt) {
-    error.value = '请填写完整的开始与结束时间'
+    error.value = s('请填写完整的开始与结束时间')
     return
   }
   if (!sessionForm.invigilatorUserId) {
-    error.value = '请选择主监考教师'
+    error.value = s('请选择主监考教师')
     return
   }
   saving.value = true
   try {
-    await $fetch('/api/modules/sms/exams/sessions', {
+    await requestFetch('/api/modules/sms/exams/sessions', {
       method: 'POST',
       body: {
         examId: Number(sessionForm.examId),
@@ -268,7 +270,7 @@ async function createSession(): Promise<void> {
           : undefined
       }
     })
-    message.value = '考场与监考已登记'
+    message.value = s('考场与监考已登记')
     sessionForm.room = ''
     await loadSessions()
   } catch (value) {
@@ -282,32 +284,57 @@ async function cancelSession(row: SessionRow): Promise<void> {
   error.value = ''
   message.value = ''
   try {
-    await $fetch('/api/modules/sms/exams/sessions/cancel', {
+    await requestFetch('/api/modules/sms/exams/sessions/cancel', {
       method: 'POST',
       body: { sessionId: row.id }
     })
-    message.value = '已取消该场次'
+    message.value = s('已取消该场次')
     await loadSessions()
   } catch (value) {
     error.value = errorText(value)
   }
 }
 
+// Serialize the complete first view so hydration reuses the server response.
+const { data: initialState } = await useAsyncData(
+  `sms:page:exams/index:${ssrUser.value?.id ?? 'anonymous'}:${ssrRoute.path}:${JSON.stringify(ssrRoute.query)}`,
+  async () => {
+    await loadOptions()
+    await Promise.all([loadExams(), loadSessions()])
+    return {
+      terms: terms.value,
+      classes: classes.value,
+      subjects: subjects.value,
+      teachers: teachers.value,
+      termId: termId.value,
+      exams: exams.value,
+      sessions: sessions.value,
+      error: error.value,
+      examDate: examForm.examDate
+    }
+  }
+)
+if (initialState.value) {
+  terms.value = initialState.value.terms
+  classes.value = initialState.value.classes
+  subjects.value = initialState.value.subjects
+  teachers.value = initialState.value.teachers
+  termId.value = initialState.value.termId
+  exams.value = initialState.value.exams
+  sessions.value = initialState.value.sessions
+  error.value = initialState.value.error
+  examForm.examDate = initialState.value.examDate
+}
+
 watch([termId, classId, status], () => {
   void loadExams()
   void loadSessions()
 })
-
 watch(() => sessionForm.examId, () => {
   const exam = exams.value.find(item => String(item.id) === sessionForm.examId)
   if (!exam) return
   sessionForm.startsAt = `${exam.examDate}T09:00`
   sessionForm.endsAt = `${exam.examDate}T11:00`
-})
-
-onMounted(async () => {
-  await loadOptions()
-  await Promise.all([loadExams(), loadSessions()])
 })
 </script>
 
@@ -317,10 +344,10 @@ onMounted(async () => {
       <header class="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 class="text-lg font-semibold text-highlighted">
-            考试编排
+            {{ s('考试编排') }}
           </h1>
           <p class="mt-1 text-xs text-muted">
-            维护考试、考场与监考教师；同一考场或监考教师在重叠时段会被拒绝。
+            {{ s('维护考试、考场与监考教师；同一考场或监考教师在重叠时段会被拒绝。') }}
           </p>
         </div>
         <UButton
@@ -330,7 +357,7 @@ onMounted(async () => {
           :loading="loading"
           @click="loadExams()"
         >
-          刷新
+          {{ s('刷新') }}
         </UButton>
       </header>
 
@@ -350,32 +377,32 @@ onMounted(async () => {
       <section class="space-y-3 rounded-xl border border-default bg-default p-4">
         <div class="grid gap-3 sm:grid-cols-3">
           <label class="space-y-1 text-xs text-muted">
-            <span>学期</span>
+            <span>{{ s('学期') }}</span>
             <USelect
               :model-value="termId || '__all__'"
-              :items="[{ label: '全部学期', value: '__all__' }, ...termOptions]"
+              :items="[{ label: s('全部学期'), value: '__all__' }, ...termOptions]"
               value-key="value"
               @update:model-value="termId = $event === '__all__' ? '' : String($event)"
             />
           </label>
           <label class="space-y-1 text-xs text-muted">
-            <span>班级</span>
+            <span>{{ s('班级') }}</span>
             <USelect
               :model-value="classId || '__all__'"
-              :items="[{ label: '全部可见班级', value: '__all__' }, ...classOptions]"
+              :items="[{ label: s('全部可见班级'), value: '__all__' }, ...classOptions]"
               value-key="value"
               @update:model-value="classId = $event === '__all__' ? '' : String($event)"
             />
           </label>
           <label class="space-y-1 text-xs text-muted">
-            <span>状态</span>
+            <span>{{ s('状态') }}</span>
             <USelect
               :model-value="status || '__all__'"
               :items="[
-                { label: '全部状态', value: '__all__' },
-                { label: '草稿', value: 'draft' },
-                { label: '已发布', value: 'published' },
-                { label: '已归档', value: 'closed' }
+                { label: s('全部状态'), value: '__all__' },
+                { label: s('草稿'), value: 'draft' },
+                { label: s('已发布'), value: 'published' },
+                { label: s('已归档'), value: 'closed' }
               ]"
               value-key="value"
               @update:model-value="status = $event === '__all__' ? '' : String($event)"
@@ -386,7 +413,7 @@ onMounted(async () => {
 
       <section class="space-y-2">
         <h2 class="text-sm font-medium text-highlighted">
-          考试列表
+          {{ s('考试列表') }}
         </h2>
         <div
           v-if="loading && exams.length === 0"
@@ -402,7 +429,7 @@ onMounted(async () => {
           v-else-if="exams.length === 0"
           class="rounded-xl border border-default bg-default p-6 text-center text-sm text-muted"
         >
-          当前筛选条件下暂无考试
+          {{ s('当前筛选条件下暂无考试') }}
         </p>
         <div
           v-else
@@ -410,7 +437,7 @@ onMounted(async () => {
         >
           <DashboardBusinessTable
             :items="exams"
-            :fields="[{ key: 'name', label: '考试', type: 'text' }, { key: 'className', label: '班级 / 科目', type: 'text' }, { key: 'examDate', label: '日期', type: 'text' }, { key: 'examType', label: '类型', type: 'text' }, { key: 'fullScore', label: '满分', type: 'number' }, { key: 'status', label: '状态', type: 'text' }]"
+            :fields="[{ key: 'name', label: s('考试'), type: 'text' }, { key: 'className', label: s('班级 / 科目'), type: 'text' }, { key: 'examDate', label: s('日期'), type: 'text' }, { key: 'examType', label: s('类型'), type: 'text' }, { key: 'fullScore', label: s('满分'), type: 'number' }, { key: 'status', label: s('状态'), type: 'text' }]"
           >
             <template #table-name="{ item: exam }">
               <div class="px-3 py-2">
@@ -418,7 +445,7 @@ onMounted(async () => {
                   {{ exam.name }}
                 </p>
                 <p class="text-xs text-muted">
-                  {{ exam.termName ?? '未关联学期' }}
+                  {{ exam.termName ?? s('未关联学期') }}
                 </p>
               </div>
             </template>
@@ -460,46 +487,46 @@ onMounted(async () => {
 
       <section class="space-y-3 rounded-xl border border-default bg-default p-4">
         <h2 class="text-sm font-medium text-highlighted">
-          新建考试
+          {{ s('新建考试') }}
         </h2>
         <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <label class="space-y-1 text-xs text-muted">
-            <span>名称 *</span>
+            <span>{{ s('名称 *') }}</span>
             <UInput
               v-model="examForm.name"
-              placeholder="例如 2026 春季期中考试"
+              :placeholder="s('例如 2026 春季期中考试')"
               class="w-full"
             />
           </label>
           <label class="space-y-1 text-xs text-muted">
-            <span>班级 *</span>
+            <span>{{ s('班级 *') }}</span>
             <USelect
               v-model="examForm.classId"
               :items="classOptions"
               value-key="value"
-              placeholder="选择班级"
+              :placeholder="s('选择班级')"
             />
           </label>
           <label class="space-y-1 text-xs text-muted">
-            <span>科目</span>
+            <span>{{ s('科目') }}</span>
             <USelect
               v-model="examForm.subjectId"
               :items="subjectOptions"
               value-key="value"
-              placeholder="选择科目"
+              :placeholder="s('选择科目')"
             />
           </label>
           <label class="space-y-1 text-xs text-muted">
-            <span>学期</span>
+            <span>{{ s('学期') }}</span>
             <USelect
               :model-value="examForm.termId || '__all__'"
-              :items="[{ label: '沿用当前筛选学期', value: '__all__' }, ...termOptions]"
+              :items="[{ label: s('沿用当前筛选学期'), value: '__all__' }, ...termOptions]"
               value-key="value"
               @update:model-value="examForm.termId = $event === '__all__' ? '' : String($event)"
             />
           </label>
           <label class="space-y-1 text-xs text-muted">
-            <span>类型</span>
+            <span>{{ s('类型') }}</span>
             <USelect
               v-model="examForm.examType"
               :items="EXAM_TYPES"
@@ -507,7 +534,7 @@ onMounted(async () => {
             />
           </label>
           <label class="space-y-1 text-xs text-muted">
-            <span>考试日期 *</span>
+            <span>{{ s('考试日期 *') }}</span>
             <UInput
               v-model="examForm.examDate"
               type="date"
@@ -515,7 +542,7 @@ onMounted(async () => {
             />
           </label>
           <label class="space-y-1 text-xs text-muted">
-            <span>满分</span>
+            <span>{{ s('满分') }}</span>
             <UInput
               v-model="examForm.fullScore"
               type="number"
@@ -530,7 +557,7 @@ onMounted(async () => {
               icon="i-lucide-plus"
               @click="createExam()"
             >
-              创建考试
+              {{ s('创建考试') }}
             </UButton>
           </div>
         </div>
@@ -538,28 +565,28 @@ onMounted(async () => {
 
       <section class="space-y-3 rounded-xl border border-default bg-default p-4">
         <h2 class="text-sm font-medium text-highlighted">
-          考场与监考
+          {{ s('考场与监考') }}
         </h2>
         <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <label class="space-y-1 text-xs text-muted">
-            <span>考试 *</span>
+            <span>{{ s('考试 *') }}</span>
             <USelect
               v-model="sessionForm.examId"
               :items="examOptions"
               value-key="value"
-              placeholder="选择考试"
+              :placeholder="s('选择考试')"
             />
           </label>
           <label class="space-y-1 text-xs text-muted">
-            <span>考场 *</span>
+            <span>{{ s('考场 *') }}</span>
             <UInput
               v-model="sessionForm.room"
-              placeholder="例如 A101"
+              :placeholder="s('例如 A101')"
               class="w-full"
             />
           </label>
           <label class="space-y-1 text-xs text-muted">
-            <span>开始时间 *</span>
+            <span>{{ s('开始时间 *') }}</span>
             <UInput
               v-model="sessionForm.startsAt"
               type="datetime-local"
@@ -567,7 +594,7 @@ onMounted(async () => {
             />
           </label>
           <label class="space-y-1 text-xs text-muted">
-            <span>结束时间 *</span>
+            <span>{{ s('结束时间 *') }}</span>
             <UInput
               v-model="sessionForm.endsAt"
               type="datetime-local"
@@ -575,21 +602,21 @@ onMounted(async () => {
             />
           </label>
           <label class="space-y-1 text-xs text-muted">
-            <span>主监考 *</span>
+            <span>{{ s('主监考 *') }}</span>
             <USelect
               v-model="sessionForm.invigilatorUserId"
               :items="teacherOptions"
               value-key="value"
-              placeholder="选择教师"
+              :placeholder="s('选择教师')"
             />
           </label>
           <label class="space-y-1 text-xs text-muted">
-            <span>辅助监考</span>
+            <span>{{ s('辅助监考') }}</span>
             <USelect
               v-model="sessionForm.assistantInvigilatorUserId"
               :items="teacherOptions"
               value-key="value"
-              placeholder="可选"
+              :placeholder="s('可选')"
             />
           </label>
           <div class="flex items-end sm:col-span-2">
@@ -599,7 +626,7 @@ onMounted(async () => {
               icon="i-lucide-calendar-plus"
               @click="createSession()"
             >
-              登记场次
+              {{ s('登记场次') }}
             </UButton>
           </div>
         </div>
@@ -608,7 +635,7 @@ onMounted(async () => {
           v-if="sessions.length === 0"
           class="rounded-lg border border-dashed border-default px-3 py-4 text-center text-xs text-muted"
         >
-          暂无待执行的考试场次
+          {{ s('暂无待执行的考试场次') }}
         </div>
         <div
           v-else
@@ -616,13 +643,13 @@ onMounted(async () => {
         >
           <DashboardBusinessTable
             :items="sessions"
-            :fields="[{ key: 'startsAt', label: '时间', type: 'text' }, { key: 'examName', label: '考试', type: 'text' }, { key: 'room', label: '考场', type: 'text' }, { key: 'invigilatorName', label: '监考', type: 'text' }]"
+            :fields="[{ key: 'startsAt', label: s('时间'), type: 'text' }, { key: 'examName', label: s('考试'), type: 'text' }, { key: 'room', label: s('考场'), type: 'text' }, { key: 'invigilatorName', label: s('监考'), type: 'text' }]"
           >
             <template #table-startsAt="{ item: row }">
               <div class="px-3 py-2 text-xs text-toned">
                 <p>{{ formatTime(row.startsAt) }}</p>
                 <p class="text-muted">
-                  至 {{ formatTime(row.endsAt) }}
+                  {{ s('至') }} {{ formatTime(row.endsAt) }}
                 </p>
               </div>
             </template>
@@ -649,7 +676,7 @@ onMounted(async () => {
                   v-if="row.assistantInvigilatorName"
                   class="text-muted"
                 >
-                  辅助：{{ row.assistantInvigilatorName }}
+                  {{ s('辅助：') }}{{ row.assistantInvigilatorName }}
                 </p>
               </div>
             </template>
@@ -662,7 +689,7 @@ onMounted(async () => {
                   icon="i-lucide-x"
                   @click="cancelSession(row)"
                 >
-                  取消
+                  {{ s('取消') }}
                 </UButton>
               </div>
             </template>

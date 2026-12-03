@@ -308,12 +308,12 @@ describe('SMS academic domain (database)', () => {
     }
   })
 
-  it('applies role-aware row scopes for teacher, student and guardian', async () => {
+  it.each(['', 'sms.'])('applies row scopes for teacher, student and guardian (prefix %j)', async (prefix) => {
     const studentsMeta = getRegisteredTable('students')!.meta
     const enrollmentsMeta = getRegisteredTable('enrollments')!.meta
     const asActor = (actor: SmsActor): DataScopeActor => ({
       userId: actor.userId,
-      roleName: actor.roleName ?? '',
+      roleName: prefix + actor.roleName,
       dataScope: 'all',
       permissions: [...(actor.permissions ?? [])],
       organizationId: actor.organizationId ?? undefined,

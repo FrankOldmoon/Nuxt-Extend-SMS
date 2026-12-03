@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import type { TableMetaWithOptions } from '~/types/dashboard'
+import { useDialogOpeningClick } from '~/composables/useDialogOpeningClick'
 import type { SmsRecordField } from '../../composables/useSmsRecord'
 import { formatSmsRecordValue } from '../../composables/useSmsRecord'
+
+const { s } = useSmsLocale()
 
 /**
  * Detail dialog for chat table rows.
@@ -18,15 +21,19 @@ const props = defineProps<{
   loading?: boolean
   canEdit?: boolean
   saving?: boolean
+  unconfirmed?: boolean
   error?: string
+  initialEdit?: boolean
 }>()
 
 const emit = defineEmits<{
   'update:open': [boolean]
   'save': [payload: Record<string, unknown>]
+  'retry': []
 }>()
 
-const editing = ref(false)
+const editing = ref(props.initialEdit === true && props.canEdit === true)
+const content = useDialogOpeningClick(() => props.open)
 const validation = ref('')
 const values = ref<Record<string, unknown>>({})
 const fieldErrors = ref<Record<string, string>>({})
@@ -47,22 +54,24 @@ function resetValues(): void {
   values.value = Object.fromEntries(props.fields.map(field => [field.key, props.record?.[field.key] ?? null]))
   fieldErrors.value = {}
 }
+resetValues()
 
-watch(() => props.open, () => {
-  editing.value = false
+watch(() => props.open, (open) => {
+  if (!open) return
+  editing.value = props.initialEdit === true && props.canEdit === true
   validation.value = ''
   resetValues()
 })
 
 // A successful save replaces the record object: leave edit mode and show it.
-watch(() => props.record, () => {
-  editing.value = false
+watch(() => props.record, (record, previous) => {
+  editing.value = props.open && !!record && !previous && props.initialEdit === true && props.canEdit === true
   validation.value = ''
   resetValues()
 })
 
 function close(): void {
-  emit('update:open', false)
+  if (!props.saving) emit('update:open', false)
 }
 
 function display(field: SmsRecordField): string {
@@ -70,12 +79,18 @@ function display(field: SmsRecordField): string {
 }
 
 function startEdit(): void {
+  if (!props.canEdit || !props.record || props.loading) return
   resetValues()
   validation.value = ''
   editing.value = true
 }
 
 function submit(): void {
+  if (!props.canEdit || !props.record || props.saving) return
+  if (props.unconfirmed) {
+    emit('save', {})
+    return
+  }
   fieldErrors.value = validateForm(meta.value, values.value, 'update')
   if (Object.keys(fieldErrors.value).length) return
   const payload: Record<string, unknown> = {}
@@ -85,7 +100,7 @@ function submit(): void {
     if (field.type === 'select') {
       if (raw === '') {
         if (field.required) {
-          validation.value = `请选择${field.label}`
+          validation.value = s('请选择{field}', { field: field.label })
           return
         }
         payload[field.key] = null
@@ -98,9 +113,10 @@ function submit(): void {
     const text = raw.trim()
     if (!text) {
       if (field.required) {
-        validation.value = `请填写${field.label}`
+        validation.value = s('请填写{field}', { field: field.label })
         return
       }
+      payload[field.key] = null
       continue
     }
     payload[field.key] = field.type === 'number' ? Number(text) : text
@@ -114,7 +130,10 @@ function submit(): void {
   <UModal
     :open="open"
     :title="title"
-    @update:open="emit('update:open', $event)"
+    :content="content"
+    :dismissible="!saving"
+    :close="!saving"
+    @update:open="!$event && close()"
   >
     <template #body>
       <p
@@ -125,14 +144,14 @@ function submit(): void {
           name="i-lucide-loader-circle"
           class="size-4 animate-spin"
         />
-        正在加载详情…
+        {{ s('正在加载详情…') }}
       </p>
 
       <p
         v-else-if="!record && error"
         class="rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700 dark:bg-red-950/40 dark:text-red-300"
       >
-        {{ error }}
+        {{ s(error) }}
       </p>
 
       <template v-else-if="record">
@@ -140,7 +159,7 @@ function submit(): void {
           v-if="error"
           class="mb-3 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700 dark:bg-red-950/40 dark:text-red-300"
         >
-          {{ error }}
+          {{ s(error) }}
         </p>
 
         <DashboardCrudDetail
@@ -156,16 +175,22 @@ function submit(): void {
             {{ display(field) }}
           </template>
         </DashboardCrudDetail>
+        <slot v-if="!editing" name="detail-after" />
         <form
-          v-else
+          v-if="editing"
           @submit.prevent="submit"
         >
-          <DashboardCrudForm
-            v-model="values"
-            :meta="meta"
-            mode="update"
-            :errors="fieldErrors"
-          />
+          <fieldset
+            :disabled="saving || unconfirmed"
+            :inert="saving || unconfirmed"
+          >
+            <DashboardCrudForm
+              v-model="values"
+              :meta="meta"
+              mode="update"
+              :errors="fieldErrors"
+            />
+          </fieldset>
         </form>
 
         <p
@@ -177,14 +202,27 @@ function submit(): void {
       </template>
 
       <div class="mt-5 flex justify-end gap-2">
-        <template v-if="!editing">
+        <slot
+          v-if="!saving && !unconfirmed"
+          name="actions"
+        />
+        <template v-if="!editing || !record">
+          <UButton
+            v-if="!record && error && !loading"
+            color="neutral"
+            variant="soft"
+            size="sm"
+            @click="emit('retry')"
+          >
+            {{ s('重试') }}
+          </UButton>
           <UButton
             color="neutral"
             variant="ghost"
             size="sm"
             @click="close"
           >
-            关闭
+            {{ s('关闭') }}
           </UButton>
           <UButton
             v-if="canEdit && record"
@@ -193,7 +231,7 @@ function submit(): void {
             :disabled="loading"
             @click="startEdit"
           >
-            编辑
+            {{ s('编辑') }}
           </UButton>
         </template>
         <template v-else>
@@ -202,16 +240,16 @@ function submit(): void {
             variant="ghost"
             size="sm"
             :disabled="saving"
-            @click="editing = false; validation = ''"
+            @click="close"
           >
-            取消
+            {{ s('取消') }}
           </UButton>
           <UButton
             size="sm"
             :loading="saving"
             @click="submit"
           >
-            保存
+            {{ unconfirmed ? s('确认保存结果') : s('保存') }}
           </UButton>
         </template>
       </div>

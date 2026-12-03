@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import type { SmsApprovalUi } from '../../composables/useSmsChat'
 
+const { s } = useSmsLocale()
+
 defineProps<{
   approval: SmsApprovalUi
   submitting?: boolean
@@ -25,7 +27,7 @@ const riskClass = (risk?: string) => {
         class="size-4 shrink-0 text-amber-600"
       />
       <p class="flex-1 text-xs font-medium text-amber-900 dark:text-amber-200">
-        高风险操作需要确认
+        {{ s('高风险操作需要确认') }}
       </p>
     </div>
 
@@ -36,7 +38,7 @@ const riskClass = (risk?: string) => {
           :key="call.id"
           class="flex items-center gap-2 text-xs"
         >
-          <span class="flex-1 text-highlighted">{{ call.title || call.name }}</span>
+          <span class="flex-1 text-highlighted">{{ s(call.title || call.name) }}</span>
           <span
             class="rounded px-1.5 py-0.5 text-[10px] font-medium"
             :class="riskClass(call.riskLevel)"
@@ -54,7 +56,7 @@ const riskClass = (risk?: string) => {
           :disabled="submitting"
           @click="emit('decide', 'reject')"
         >
-          拒绝
+          {{ s('拒绝') }}
         </UButton>
         <UButton
           color="error"
@@ -62,7 +64,7 @@ const riskClass = (risk?: string) => {
           :loading="submitting"
           @click="emit('decide', 'approve')"
         >
-          批准执行
+          {{ s('批准执行') }}
         </UButton>
       </div>
     </div>

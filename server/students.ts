@@ -2,8 +2,9 @@ import { and, asc, eq, gt, ilike, inArray, isNull, or } from 'drizzle-orm'
 import { createError } from 'h3'
 import { db, writeAudit } from '../../../server/sdk'
 import { smsClasses, smsStudents, smsTeacherAssignments } from './database/schema'
-import { canUseSms, isSmsAdmin, requireSmsOrganization, type SmsActor } from './context'
+import { hasSmsRole, canUseSms, isSmsAdmin, requireSmsOrganization, type SmsActor } from './context'
 import { guardianStudentIds } from './guardians'
+import { studentClassSearchCondition } from './classSearch'
 
 export interface StudentSearchOptions {
   query?: string
@@ -124,9 +125,11 @@ export async function searchStudents(actor: SmsActor, options: StudentSearchOpti
 
   const query = options.query?.trim()
   if (query) {
-    conditions.push(or(
+    conditions.push(studentClassSearchCondition(query) ?? or(
       ilike(smsStudents.name, `%${query}%`),
-      ilike(smsStudents.studentNo, `%${query}%`)
+      ilike(smsStudents.studentNo, `%${query}%`),
+      ilike(smsStudents.englishName, `%${query}%`),
+      ilike(smsStudents.preferredName, `%${query}%`)
     )!)
   }
   if (options.classId !== undefined && Number.isSafeInteger(options.classId) && options.classId > 0) {
@@ -139,6 +142,8 @@ export async function searchStudents(actor: SmsActor, options: StudentSearchOpti
   return await db.select({
     id: smsStudents.id,
     name: smsStudents.name,
+    englishName: smsStudents.englishName,
+    avatarPath: smsStudents.avatarPath,
     studentNo: smsStudents.studentNo,
     status: smsStudents.status,
     classId: smsStudents.classId,
@@ -158,9 +163,9 @@ export async function studentScopeConditions(actor: SmsActor) {
   const organizationId = requireSmsOrganization(actor)
   const conditions = [eq(smsStudents.organizationId, organizationId), isNull(smsStudents.deletedAt)]
   if (!isSmsAdmin(actor)) {
-    if (actor.roleName === 'student') {
+    if (hasSmsRole(actor.roleName, 'student')) {
       conditions.push(eq(smsStudents.userId, actor.userId))
-    } else if (actor.roleName === 'guardian') {
+    } else if (hasSmsRole(actor.roleName, 'guardian')) {
       const studentIds = await guardianStudentIds(actor)
       conditions.push(studentIds.length ? inArray(smsStudents.id, studentIds) : eq(smsStudents.id, -1))
     } else {
@@ -178,6 +183,8 @@ export async function getStudent(actor: SmsActor, studentId: number) {
   const [row] = await db.select({
     id: smsStudents.id,
     name: smsStudents.name,
+    englishName: smsStudents.englishName,
+    avatarPath: smsStudents.avatarPath,
     studentNo: smsStudents.studentNo,
     classId: smsStudents.classId,
     userId: smsStudents.userId,

@@ -1,5 +1,7 @@
 <script setup lang="ts">
-definePageMeta({ middleware: 'auth', layout: 'sms' })
+definePageMeta({ middleware: 'auth', layout: 'sms', key: 'sms-students-import' })
+
+const { s } = useSmsLocale()
 
 interface ImportRow {
   line: number
@@ -26,7 +28,7 @@ interface QueuedResult {
   jobId: number
 }
 
-useHead({ title: 'SMS 学生导入' })
+useHead(() => ({ title: s('SMS 学生导入') }))
 
 const rawCsv = ref('')
 const parsedRows = ref<string[][]>([])
@@ -43,7 +45,7 @@ const result = ref<ImportResult | null>(null)
 const queuedJobId = ref<number | null>(null)
 
 const columnOptions = computed(() => headers.value.map((header, index) => ({
-  label: `${header || `第 ${index + 1} 列`}（第 ${index + 1} 列）`,
+  label: s('{p0}（第 {p1} 列）', { p0: header || s('第 {p0} 列', { p0: index + 1 }), p1: index + 1 }),
   value: String(index)
 })))
 
@@ -107,7 +109,7 @@ function analyzeCsv(): void {
   queuedJobId.value = null
   const rows = parseCsv(rawCsv.value)
   if (rows.length < 2) {
-    error.value = 'CSV 至少需要表头和一行数据'
+    error.value = s('CSV 至少需要表头和一行数据')
     return
   }
   parsedRows.value = rows
@@ -137,7 +139,7 @@ function buildCanonicalCsv(): string {
 async function submit(dryRun: boolean): Promise<void> {
   error.value = ''
   if (!canPreview.value) {
-    error.value = '请完成字段映射'
+    error.value = s('请完成字段映射')
     return
   }
   running.value = true
@@ -158,7 +160,7 @@ async function submit(dryRun: boolean): Promise<void> {
       step.value = 3
     }
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '导入失败'
+    error.value = err instanceof Error ? err.message : s('导入失败')
   } finally {
     running.value = false
   }
@@ -195,24 +197,24 @@ function restart(): void {
     <div class="mx-auto max-w-4xl space-y-4">
       <header>
         <h1 class="text-lg font-semibold text-highlighted">
-          学生导入
+          {{ s('学生导入') }}
         </h1>
         <p class="mt-1 text-xs text-muted">
-          上传 → 字段映射/干跑预览 → 确认写入；班级 ID 必须在你的数据范围内。
+          {{ s('上传 → 字段映射/干跑预览 → 确认写入；班级 ID 必须在你的数据范围内。') }}
         </p>
       </header>
 
       <ol class="flex items-center gap-2 text-xs text-muted">
         <li :class="step >= 1 ? 'text-primary' : ''">
-          1. 上传
+          {{ s('1. 上传') }}
         </li>
         <li>→</li>
         <li :class="step >= 2 ? 'text-primary' : ''">
-          2. 映射与预览
+          {{ s('2. 映射与预览') }}
         </li>
         <li>→</li>
         <li :class="step >= 3 ? 'text-primary' : ''">
-          3. 完成
+          {{ s('3. 完成') }}
         </li>
       </ol>
 
@@ -234,11 +236,11 @@ function restart(): void {
             class="text-xs"
             @change="onFile"
           >
-          <span class="text-xs text-muted">或直接粘贴 CSV</span>
+          <span class="text-xs text-muted">{{ s('或直接粘贴 CSV') }}</span>
         </div>
         <UTextarea
           v-model="rawCsv"
-          placeholder="name,studentNo,classId&#10;张三,S001,12"
+          :placeholder="s('name,studentNo,classId\n张三,S001,12')"
           :rows="6"
           class="w-full font-mono"
         />
@@ -246,7 +248,7 @@ function restart(): void {
           :disabled="!rawCsv.trim()"
           @click="analyzeCsv()"
         >
-          解析并进入映射
+          {{ s('解析并进入映射') }}
         </UButton>
       </section>
 
@@ -256,30 +258,30 @@ function restart(): void {
       >
         <div class="grid gap-3 sm:grid-cols-3">
           <label class="space-y-1 text-xs text-muted">
-            <span>姓名列</span>
+            <span>{{ s('姓名列') }}</span>
             <USelect
               v-model="nameIndex"
               :items="columnOptions"
               value-key="value"
-              placeholder="选择列"
+              :placeholder="s('选择列')"
             />
           </label>
           <label class="space-y-1 text-xs text-muted">
-            <span>学号列</span>
+            <span>{{ s('学号列') }}</span>
             <USelect
               v-model="studentNoIndex"
               :items="columnOptions"
               value-key="value"
-              placeholder="选择列"
+              :placeholder="s('选择列')"
             />
           </label>
           <label class="space-y-1 text-xs text-muted">
-            <span>班级 ID 列</span>
+            <span>{{ s('班级 ID 列') }}</span>
             <USelect
               v-model="classIndex"
               :items="columnOptions"
               value-key="value"
-              placeholder="选择列"
+              :placeholder="s('选择列')"
             />
           </label>
         </div>
@@ -291,7 +293,7 @@ function restart(): void {
             :disabled="!canPreview"
             @click="submit(true)"
           >
-            干跑预览
+            {{ s('干跑预览') }}
           </UButton>
           <UButton
             color="success"
@@ -299,17 +301,17 @@ function restart(): void {
             :disabled="!canPreview || !preview || preview.valid === 0"
             @click="submit(false)"
           >
-            确认导入
+            {{ s('确认导入') }}
           </UButton>
           <UCheckbox
             v-model="defer"
-            label="后台执行（大文件）"
+            :label="s('后台执行（大文件）')"
           />
           <UButton
             variant="ghost"
             @click="restart()"
           >
-            重新上传
+            {{ s('重新上传') }}
           </UButton>
         </div>
 
@@ -319,7 +321,7 @@ function restart(): void {
         >
           <div class="flex flex-wrap items-center justify-between gap-2">
             <p class="text-xs text-muted">
-              预览：共 {{ preview.total }} 行，有效 {{ preview.valid }}，无效 {{ preview.invalid }}。
+              {{ s('预览：共 {p0} 行，有效 {p1}，无效 {p2}。', { p0: preview.total, p1: preview.valid, p2: preview.invalid }) }}
             </p>
             <UButton
               v-if="preview.invalid > 0"
@@ -328,13 +330,13 @@ function restart(): void {
               icon="i-lucide-download"
               @click="downloadErrors(preview)"
             >
-              下载错误 CSV
+              {{ s('下载错误 CSV') }}
             </UButton>
           </div>
           <div class="max-h-64 overflow-y-auto">
             <DashboardBusinessTable
               :items="preview.rows"
-              :fields="[{ key: 'line', label: '行', type: 'number' }, { key: 'name', label: '姓名', type: 'text' }, { key: 'studentNo', label: '学号', type: 'text' }, { key: 'status', label: '状态', type: 'text' }, { key: 'message', label: '说明', type: 'text' }]"
+              :fields="[{ key: 'line', label: s('行'), type: 'number' }, { key: 'name', label: s('姓名'), type: 'text' }, { key: 'studentNo', label: s('学号'), type: 'text' }, { key: 'status', label: s('状态'), type: 'text' }, { key: 'message', label: s('说明'), type: 'text' }]"
               row-key="line"
             >
               <template #table-line="{ item: row }">
@@ -372,19 +374,18 @@ function restart(): void {
         class="space-y-3 rounded-xl border border-default bg-default p-4"
       >
         <h2 class="text-sm font-medium text-highlighted">
-          导入已提交
+          {{ s('导入已提交') }}
         </h2>
         <p
           v-if="queuedJobId"
           class="text-xs text-muted"
         >
-          已进入后台队列（任务 #{{ queuedJobId }}），可稍后在 Agent 任务或审计中查看结果。
+          {{ s('已进入后台队列（任务 #{p0}），可稍后在 Agent 任务或审计中查看结果。', { p0: queuedJobId }) }}
         </p>
         <template v-else-if="result">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <p class="text-xs text-muted">
-              共 {{ result.total }} 行，有效 {{ result.valid }}，无效 {{ result.invalid }}，
-              已写入 {{ result.imported }}，跳过 {{ result.skipped }}。
+              {{ s('共 {p0} 行，有效 {p1}，无效 {p2}，已写入 {p3}，跳过 {p4}。', { p0: result.total, p1: result.valid, p2: result.invalid, p3: result.imported, p4: result.skipped }) }}
             </p>
             <UButton
               v-if="result.invalid > 0"
@@ -393,7 +394,7 @@ function restart(): void {
               icon="i-lucide-download"
               @click="downloadErrors(result)"
             >
-              下载错误 CSV
+              {{ s('下载错误 CSV') }}
             </UButton>
           </div>
         </template>
@@ -401,7 +402,7 @@ function restart(): void {
           variant="soft"
           @click="restart()"
         >
-          再导入一批
+          {{ s('再导入一批') }}
         </UButton>
       </section>
     </div>

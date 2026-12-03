@@ -8,7 +8,7 @@ import {
   smsStudents,
   smsTeacherAssignments
 } from './database/schema'
-import { canUseSms, isSmsAdmin, requireSmsOrganization, type SmsActor } from './context'
+import { hasSmsRole, canUseSms, isSmsAdmin, requireSmsOrganization, type SmsActor } from './context'
 import { assertStudentInContext } from './enrollment'
 
 function requireManage(actor: SmsActor, resource: string): number {
@@ -138,7 +138,7 @@ export interface GuardianChild {
 
 /** 家长可切换的子女；非家长或未关联学生时返回空数组。 */
 export async function listGuardianChildren(actor: SmsActor): Promise<GuardianChild[]> {
-  if (actor.roleName !== 'guardian') return []
+  if (!hasSmsRole(actor.roleName, 'guardian')) return []
   const organizationId = requireSmsOrganization(actor)
   const studentIds = await guardianStudentIds(actor)
   if (studentIds.length === 0) return []
@@ -185,11 +185,11 @@ export async function listGuardians(actor: SmsActor, options: { query?: string, 
   ]
 
   if (!isSmsAdmin(actor)) {
-    if (actor.roleName === 'guardian') {
+    if (hasSmsRole(actor.roleName, 'guardian')) {
       conditions.push(eq(smsGuardians.userId, actor.userId))
     } else {
       let studentIds: number[] = []
-      if (actor.roleName === 'student') {
+      if (hasSmsRole(actor.roleName, 'student')) {
         const [row] = await db.select({ id: smsStudents.id })
           .from(smsStudents)
           .where(and(
@@ -198,7 +198,7 @@ export async function listGuardians(actor: SmsActor, options: { query?: string, 
           ))
           .limit(1)
         if (row) studentIds = [row.id]
-      } else if (actor.roleName === 'teacher') {
+      } else if (hasSmsRole(actor.roleName, 'teacher')) {
         const classes = await db.select({ classId: smsTeacherAssignments.classId })
           .from(smsTeacherAssignments)
           .where(and(

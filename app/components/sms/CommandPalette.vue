@@ -12,6 +12,8 @@ interface SearchItem {
 }
 
 const open = defineModel<boolean>('open', { default: false })
+const localePath = useLocalePath()
+const { s } = useSmsLocale()
 
 const TYPE_META: Record<SearchItem['type'], { label: string, icon: string }> = {
   student: { label: '学生', icon: 'i-lucide-user' },
@@ -69,7 +71,7 @@ function close(): void {
 function choose(item: SearchItem | undefined): void {
   if (!item) return
   open.value = false
-  void navigateTo(item.link)
+  void navigateTo(localePath(item.link))
 }
 
 function move(delta: number): void {
@@ -141,7 +143,7 @@ onBeforeUnmount(() => {
             ref="inputRef"
             v-model="query"
             type="search"
-            placeholder="搜索学生、班级、知识库、通知…"
+            :placeholder="s('搜索学生、班级、知识库、通知…')"
             class="w-full bg-transparent text-sm text-highlighted outline-none placeholder:text-muted"
           >
           <kbd class="rounded border border-default px-1 text-[10px] text-muted">Esc</kbd>
@@ -152,25 +154,25 @@ onBeforeUnmount(() => {
             v-if="error"
             class="p-4 text-xs text-error"
           >
-            {{ error }}
+            {{ s(error) }}
           </p>
           <p
             v-else-if="loading"
             class="p-4 text-xs text-muted"
           >
-            搜索中…
+            {{ s('搜索中…') }}
           </p>
           <p
             v-else-if="query.trim() && items.length === 0"
             class="p-4 text-xs text-muted"
           >
-            没有匹配结果
+            {{ s('没有匹配结果') }}
           </p>
           <p
             v-else-if="!query.trim()"
             class="p-4 text-xs text-muted"
           >
-            输入关键词开始搜索，↑↓ 选择，回车打开。
+            {{ s('输入关键词开始搜索，↑↓ 选择，回车打开。') }}
           </p>
 
           <ul v-if="items.length > 0">
@@ -201,7 +203,7 @@ onBeforeUnmount(() => {
                   variant="soft"
                   color="neutral"
                 >
-                  {{ TYPE_META[item.type].label }}
+                  {{ s(TYPE_META[item.type].label) }}
                 </UBadge>
               </button>
             </li>

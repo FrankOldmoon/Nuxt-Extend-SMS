@@ -21,12 +21,14 @@ const props = defineProps<{
   classId?: number
   termId?: number
   status?: 'draft' | 'published'
+  teacherUserId?: number
+  limit?: number
 }>()
 
 const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+const requestFetch = useRequestFetch()
+const { s } = useSmsLocale()
 
-const loading = ref(true)
-const error = ref('')
 const entries = ref<Entry[]>([])
 const classId = ref<number | undefined>(props.classId)
 const termId = ref<number | undefined>(props.termId)
@@ -50,44 +52,42 @@ function errorMessage(value: unknown): string {
   return '加载课表失败'
 }
 
-async function loadClasses(): Promise<void> {
+async function fetchClasses(): Promise<Array<{ id: number, name: string }>> {
   try {
-    const response = await $fetch<{ items: Array<{ id: number, name: string }> }>('/api/dashboard/data/classes', {
+    const response = await requestFetch<{ items: Array<{ id: number, name: string }> }>('/api/dashboard/data/classes', {
       query: { pageSize: 100 }
     })
-    classes.value = (response.items ?? []).map(item => ({ id: Number(item.id), name: String(item.name) }))
+    return (response.items ?? []).map(item => ({ id: Number(item.id), name: String(item.name) }))
   } catch {
     // The selector stays hidden; the server still scopes the default view.
+    return []
   }
 }
 
-async function load(): Promise<void> {
-  loading.value = true
-  error.value = ''
-  try {
-    const data = await $fetch<Entry[]>('/api/modules/sms/timetable', {
-      query: {
-        classId: classId.value,
-        termId: termId.value,
-        status: status.value || undefined,
-        limit: 400
-      }
-    })
-    entries.value = Array.isArray(data) ? data : []
-  } catch (value) {
-    error.value = errorMessage(value)
-    entries.value = []
-  } finally {
-    loading.value = false
-  }
+const timetableQuery = () => ({ classId: classId.value, termId: termId.value, status: status.value || undefined, teacherUserId: props.teacherUserId, limit: props.limit ?? 400 })
+function fetchEntries(query = timetableQuery(), signal?: AbortSignal) {
+  return requestFetch<Entry[]>('/api/modules/sms/timetable', {
+    query, signal
+  })
 }
 
-onMounted(() => {
-  void loadClasses()
-  void load()
+const initialEntries = useSmsCardData('timetable', () => fetchEntries(), timetableQuery())
+const initialClasses = useSmsCardData('timetable-classes', fetchClasses, {})
+await Promise.all([initialEntries, initialClasses])
+entries.value = initialEntries.data.value ?? []
+classes.value = initialClasses.data.value ?? []
+const { loading, error, hasData, scopeMatches, refresh: load } = useSmsCardRefresh(timetableQuery, {
+  request: fetchEntries,
+  apply: (data) => { entries.value = data },
+  errorMessage,
+  initialData: !!initialEntries.data.value,
+  initialError: initialEntries.error.value ? errorMessage(initialEntries.error.value) : ''
 })
-watch([classId, termId, status], () => {
-  void load()
+
+watch(() => [props.classId, props.termId, props.status] as const, ([nextClass, nextTerm, nextStatus]) => {
+  classId.value = nextClass
+  termId.value = nextTerm
+  status.value = nextStatus ?? ''
 })
 
 const days = computed(() => {
@@ -117,10 +117,10 @@ const days = computed(() => {
         v-if="classes.length > 0"
         v-model.number="classId"
         class="h-7 rounded-md border border-default bg-default px-1.5 text-xs text-toned outline-none focus:border-primary"
-        aria-label="班级"
+        :aria-label="s('班级')"
       >
         <option :value="undefined">
-          全部可见班级
+          {{ s('全部可见班级') }}
         </option>
         <option
           v-for="item in classes"
@@ -133,16 +133,16 @@ const days = computed(() => {
       <select
         v-model="status"
         class="h-7 rounded-md border border-default bg-default px-1.5 text-xs text-toned outline-none focus:border-primary"
-        aria-label="课表状态"
+        :aria-label="s('课表状态')"
       >
         <option value="">
-          全部状态
+          {{ s('全部状态') }}
         </option>
         <option value="draft">
-          草稿
+          {{ s('草稿') }}
         </option>
         <option value="published">
-          已发布
+          {{ s('已发布') }}
         </option>
       </select>
       <UButton
@@ -153,15 +153,15 @@ const days = computed(() => {
         :loading="loading"
         @click="load"
       >
-        刷新
+        {{ s('刷新') }}
       </UButton>
     </div>
 
     <div
-      v-if="loading"
+      v-if="loading && !hasData"
       class="space-y-1.5 rounded-lg border border-default p-2"
       aria-busy="true"
-      aria-label="正在加载课表"
+      :aria-label="s('正在加载课表')"
     >
       <div
         v-for="n in 3"
@@ -171,28 +171,55 @@ const days = computed(() => {
     </div>
 
     <div
-      v-else-if="error"
+      v-else-if="error && !hasData"
       class="rounded-lg bg-red-50 px-2.5 py-1.5 text-xs text-red-700 dark:bg-red-950/40 dark:text-red-300"
     >
-      <p>{{ error }}</p>
+      <p>{{ s(error) }}</p>
       <button
         type="button"
         class="mt-1 text-primary hover:underline"
         @click="load"
       >
-        重试
+        {{ s('重试') }}
       </button>
     </div>
 
     <div
-      v-else-if="entries.length === 0"
+      v-if="hasData"
+      class="mb-1 min-h-5 text-xs"
+      role="status"
+      aria-live="polite"
+    >
+      <span
+        v-if="loading"
+        class="text-muted"
+      >{{ s('正在更新数据…') }}</span>
+      <span
+        v-else-if="error"
+        class="text-error"
+      >{{ s('更新失败，保留上次结果：{error}', { error: s(error) }) }}</span>
+      <button
+        v-if="error && !loading"
+        type="button"
+        class="ml-1 text-primary hover:underline"
+        @click="load"
+      >
+        {{ s('重试') }}
+      </button>
+      <span
+        v-if="!scopeMatches"
+        class="ml-1 text-muted"
+      >{{ s('当前显示上次查询结果。') }}</span>
+    </div>
+    <div
+      v-if="hasData && entries.length === 0"
       class="rounded-lg border border-dashed border-default px-3 py-3 text-center text-xs text-muted"
     >
-      暂无课表
+      {{ s('暂无课表') }}
     </div>
 
     <div
-      v-else
+      v-else-if="hasData"
       class="overflow-hidden rounded-lg border border-default"
     >
       <div
@@ -201,20 +228,20 @@ const days = computed(() => {
         class="border-b border-default/60 px-2.5 py-1.5 last:border-b-0"
       >
         <p class="text-[11px] font-medium text-muted">
-          {{ day.label }}
+          {{ s(day.label) }}
         </p>
         <div
           v-for="slot in day.slots"
           :key="`${day.label}-${slot.period}`"
           class="mt-1 flex items-start gap-2 text-xs"
         >
-          <span class="w-10 shrink-0 text-muted">第{{ slot.period }}节</span>
+          <span class="w-16 shrink-0 text-muted">{{ s('第{period}节', { period: slot.period }) }}</span>
           <div class="min-w-0 flex-1">
             <p class="truncate text-highlighted">
-              {{ slot.entries.map(entry => entry.className ?? '').filter(Boolean).join('、') }}
+              {{ slot.entries.map(entry => entry.className ?? '').filter(Boolean).join(', ') }}
             </p>
             <p class="truncate text-muted">
-              {{ slot.entries.map(entry => entry.subjectName ?? '未命名课程').join('、') }}
+              {{ slot.entries.map(entry => entry.subjectName ?? s('未命名课程')).join(', ') }}
               <span v-if="slot.entries[0]?.teacherName"> · {{ slot.entries[0]?.teacherName }}</span>
               <span v-if="slot.entries[0]?.room"> · {{ slot.entries[0]?.room }}</span>
             </p>

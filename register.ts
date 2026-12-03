@@ -16,9 +16,12 @@ import {
   registerDataScopeResolver,
   registerTableValidator
 } from '../../server/sdk'
+import { scheduleWeek, searchSchedules } from './server/schedules'
+import { validateAwardStudent } from './server/awardRoster'
+import { classSearchCondition, studentClassSearchCondition } from './server/classSearch'
 import { createError, setResponseHeader } from 'h3'
 import { and, eq, inArray } from 'drizzle-orm'
-import { canUseSms, type SmsActor } from './server/context'
+import { canUseSms, hasSmsRole, type SmsActor } from './server/context'
 import { smsCapabilities } from './server/capabilities'
 import { buildSmsChatPrompt } from './server/chatPrompt'
 import { generatedChatComponents } from './server/chatComponents.generated'
@@ -35,6 +38,7 @@ import {
   cancelLeave,
   canApproveLeave,
   decideLeave,
+  LEAVE_TYPES,
   listLeaveRequests
 } from './server/leave'
 import {
@@ -130,6 +134,9 @@ import { assertGuardianInContext, guardianStudentIds, listGuardianChildren } fro
 import {
   smsAcademicYears,
   smsClasses,
+  smsDepartmentContacts,
+  smsStudentAwards,
+  smsSchoolTrophies,
   smsEnrollments,
   smsGrades,
   smsGuardians,
@@ -183,10 +190,19 @@ function scopedFeatures(extra: Partial<TableFeatures> = {}): TableFeatures {
 
 const studentFields: FieldMeta[] = [
   field({ key: 'id', label: 'ID', type: 'number', nullable: false, editable: false, showInForm: false }),
+  field({ key: 'avatarPath', label: '头像', type: 'image', nullable: true }),
   field({ key: 'name', label: '姓名', type: 'text', nullable: false, validation: { required: true } }),
+  field({ key: 'englishName', label: '英文姓名', type: 'text', nullable: true }),
+  field({ key: 'chineseName', label: '中文姓名', type: 'text', nullable: true, showInTable: false }),
+  field({ key: 'preferredName', label: '常用名', type: 'text', nullable: true, showInTable: false }),
+  field({ key: 'gender', label: '性别', type: 'select', nullable: true, options: [{ label: '男', value: 'M' }, { label: '女', value: 'F' }] }),
+  field({ key: 'classNumber', label: '班内编号', type: 'number', nullable: true }),
+  field({ key: 'house', label: '社别', type: 'text', nullable: true, showInTable: false }),
+  field({ key: 'houseColour', label: '社色', type: 'text', nullable: true, showInTable: false }),
+  field({ key: 'remarks', label: '备注', type: 'textarea', nullable: true, showInTable: false }),
   field({ key: 'studentNo', label: '学号', type: 'text', nullable: false, validation: { required: true } }),
   field({ key: 'status', label: '状态', type: 'select', nullable: false, editable: false, showInForm: false,
-    options: [{ label: '在读', value: 'active' }, { label: '休学', value: 'suspended' }, { label: '已转出', value: 'transferred' }, { label: '已毕业', value: 'graduated' }] }),
+    options: [{ label: '在读', value: 'active' }, { label: '休学', value: 'suspended' }, { label: '已转出', value: 'transferred' }, { label: '已毕业', value: 'graduated' }, { label: '已退学', value: 'withdrawn' }] }),
   field({ key: 'classId', label: '班级', type: 'relation', nullable: true, relation: { table: 'classes', labelKey: 'name', valueKey: 'id' } }),
   field({ key: 'userId', label: '用户 ID', type: 'number', nullable: true, showInTable: false }),
   field({ key: 'deletedAt', label: '删除时间', type: 'datetime', nullable: true, editable: false, showInForm: false, showInTable: false }),
@@ -199,6 +215,8 @@ const classFields: FieldMeta[] = [
   field({ key: 'academicYearId', label: '学年', type: 'relation', nullable: true, relation: { table: 'academicYears', labelKey: 'name', valueKey: 'id' } }),
   field({ key: 'gradeId', label: '年级', type: 'relation', nullable: true, relation: { table: 'grades', labelKey: 'name', valueKey: 'id' } }),
   field({ key: 'grade', label: '旧年级标记', type: 'text', nullable: true, showInTable: false }),
+  field({ key: 'homeroom', label: '课室', type: 'text', nullable: true }),
+  field({ key: 'classTeacherNames', label: '班主任（名册）', type: 'text', nullable: true, showInTable: false }),
   field({ key: 'deletedAt', label: '删除时间', type: 'datetime', nullable: true, editable: false, showInForm: false, showInTable: false }),
   field({ key: 'createdAt', label: '创建时间', type: 'datetime', nullable: false, editable: false, showInForm: false })
 ]
@@ -240,8 +258,16 @@ const subjectFields: FieldMeta[] = [
 
 const teacherFields: FieldMeta[] = [
   field({ key: 'id', label: 'ID', type: 'number', nullable: false, editable: false, showInForm: false }),
-  field({ key: 'userId', label: '用户 ID', type: 'number', nullable: false, validation: { required: true } }),
+  field({ key: 'avatarPath', label: '头像', type: 'image', nullable: true }),
+  field({ key: 'userId', label: '用户 ID', type: 'number', nullable: false, showInTable: false, validation: { required: true } }),
   field({ key: 'name', label: '姓名', type: 'text', nullable: true }),
+  field({ key: 'englishName', label: '英文姓名', type: 'text', nullable: true }),
+  field({ key: 'chineseName', label: '中文姓名', type: 'text', nullable: true, showInTable: false }),
+  field({ key: 'prefix', label: '称谓', type: 'text', nullable: true, showInTable: false }),
+  field({ key: 'division', label: '学部', type: 'text', nullable: true }),
+  field({ key: 'jobTitle', label: '职务', type: 'textarea', nullable: true, showInTable: false }),
+  field({ key: 'email', label: '邮箱', type: 'text', nullable: true }),
+  field({ key: 'classLabel', label: '班级 / 岗位类别', type: 'text', nullable: true, showInTable: false }),
   field({ key: 'employeeNo', label: '教职员编号', type: 'text', nullable: true }),
   field({ key: 'deletedAt', label: '删除时间', type: 'datetime', nullable: true, editable: false, showInForm: false, showInTable: false }),
   field({ key: 'createdAt', label: '创建时间', type: 'datetime', nullable: false, editable: false, showInForm: false })
@@ -303,7 +329,7 @@ const studentsMeta: TableMeta = {
   fields: studentFields,
   features: scopedFeatures({
     softDelete: true,
-    search: ['name', 'studentNo'],
+    search: ['name', 'studentNo', 'englishName', 'preferredName'],
     defaultSort: { field: 'name', order: 'asc' },
     // Role-aware: admin → global, teacher → assigned classes,
     // student → own row, guardian → explicitly linked students.
@@ -408,10 +434,69 @@ const teachersMeta: TableMeta = {
   fields: teacherFields,
   features: scopedFeatures({
     softDelete: true,
-    search: ['name', 'employeeNo'],
+    search: ['name', 'employeeNo', 'englishName', 'email'],
     defaultSort: { field: 'name', order: 'asc' },
     dataScope: { resolver: 'sms.teachers' }
   }),
+  custom: false
+}
+
+const studentAwardsMeta: TableMeta = {
+  table: 'studentAwards', moduleId: 'sms', resource: 'awards', permissions: permissionsFor('awards'),
+  label: '学生获奖记录', exposure: 'generic-crud', custom: false, icon: 'i-lucide-trophy',
+  fields: [
+    field({ key: 'id', label: '序号', type: 'number', editable: false, showInForm: false }),
+    field({ key: 'cardNumber', label: '学生证编号（8位）', type: 'text', nullable: false, validation: { required: true, pattern: '^202[0-9]{5}$' } }),
+    field({ key: 'className', label: '班级', type: 'text' }),
+    field({ key: 'chineseName', label: '学生中文全名（繁体）', type: 'text' }),
+    field({ key: 'englishName', label: '学生英文全名（按身份证或护照）', type: 'text', showInTable: false }),
+    field({ key: 'teacher', label: '指导老师', type: 'text' }),
+    field({ key: 'competition', label: '活动／比赛名称', type: 'text', nullable: false, validation: { required: true } }),
+    field({ key: 'award', label: '奖项或名次（按官方证书）', type: 'text', nullable: false, validation: { required: true } }),
+    field({ key: 'organiser', label: '举办机构', type: 'text', showInTable: false }),
+    field({ key: 'resultDate', label: '比赛／结果公布日期', type: 'date' }),
+    field({ key: 'certificate', label: '获奖证书或活动照片', type: 'file', showInTable: false }),
+    field({ key: 'remarks', label: '备注', type: 'textarea', showInTable: false })
+  ],
+  features: scopedFeatures({ softDelete: true, mutationReceipts: true, search: ['cardNumber', 'className', 'chineseName', 'englishName', 'teacher', 'competition', 'award', 'organiser', 'remarks'],
+    defaultSort: { field: 'id', order: 'desc' } })
+}
+
+const schoolTrophiesMeta: TableMeta = {
+  table: 'schoolTrophies', moduleId: 'sms', resource: 'awards', permissions: permissionsFor('awards'),
+  label: '学校奖杯', exposure: 'generic-crud', custom: false, icon: 'i-lucide-trophy',
+  fields: [
+    field({ key: 'id', label: '序号', type: 'number', editable: false, showInForm: false }),
+    field({ key: 'trophy', label: '奖杯名称', type: 'text', nullable: false, validation: { required: true } }),
+    field({ key: 'ranking', label: '获得名次', type: 'text' }),
+    field({ key: 'awardDate', label: '时间', type: 'date' }),
+    field({ key: 'photo', label: '奖杯照片', type: 'file' }),
+    field({ key: 'location', label: '现存放位置', type: 'text' })
+  ],
+  features: scopedFeatures({ softDelete: true, mutationReceipts: true, search: ['trophy', 'ranking', 'location'],
+    defaultSort: { field: 'id', order: 'desc' } })
+}
+
+const departmentContactsMeta: TableMeta = {
+  table: 'departmentContacts',
+  moduleId: 'sms',
+  resource: 'department-contacts',
+  permissions: { ...permissionsFor('department-contacts'), read: 'sms.teachers.read' },
+  exposure: 'generic-crud',
+  label: '部门通讯录',
+  icon: 'i-lucide-contact',
+  fields: [
+    field({ key: 'id', label: 'ID', type: 'number', editable: false, showInForm: false, showInTable: false }),
+    field({ key: 'englishName', label: '部门英文名', type: 'text', nullable: false, validation: { required: true } }),
+    field({ key: 'chineseName', label: '部门中文名', type: 'text' }),
+    field({ key: 'phone', label: '联系电话', type: 'text' }),
+    field({ key: 'email', label: '邮箱', type: 'text' }),
+    field({ key: 'sourceFile', label: '来源文件', type: 'text', showInTable: false, showInForm: false, editable: false }),
+    field({ key: 'sourcePage', label: '页', type: 'number', showInTable: false, showInForm: false, editable: false }),
+    field({ key: 'sourceRow', label: '原表行号', type: 'number', showInTable: false, showInForm: false, editable: false })
+  ],
+  features: scopedFeatures({ softDelete: true, search: ['englishName', 'chineseName', 'phone', 'email'],
+    defaultSort: { field: 'englishName', order: 'asc' } }),
   custom: false
 }
 
@@ -481,10 +566,10 @@ export function registerSmsDashboardTables(): void {
     if (actor.roleName === 'admin' && actor.permissions?.includes('*')) {
       return { allowed: true, scope: 'global' }
     }
-    if (actor.roleName === 'student') {
+    if (hasSmsRole(actor.roleName, 'student')) {
       return { allowed: true, scope: 'own', column: 'userId', value: actor.userId }
     }
-    if (actor.roleName === 'guardian') {
+    if (hasSmsRole(actor.roleName, 'guardian')) {
       const studentIds = await guardianStudentIds(actor as SmsActor)
       return { allowed: true, scope: 'assigned', column: 'id', value: studentIds[0] ?? 0, values: studentIds }
     }
@@ -503,7 +588,7 @@ export function registerSmsDashboardTables(): void {
     if (actor.roleName === 'admin' && actor.permissions?.includes('*')) {
       return { allowed: true, scope: 'global' }
     }
-    if (actor.roleName === 'student') {
+    if (hasSmsRole(actor.roleName, 'student')) {
       const [row] = await db.select({ classId: smsStudents.classId })
         .from(smsStudents)
         .where(and(
@@ -519,7 +604,7 @@ export function registerSmsDashboardTables(): void {
         values: row?.classId ? [row.classId] : []
       }
     }
-    if (actor.roleName === 'guardian') {
+    if (hasSmsRole(actor.roleName, 'guardian')) {
       const studentIds = await guardianStudentIds(actor as SmsActor)
       const rows = studentIds.length
         ? await db.select({ classId: smsStudents.classId })
@@ -546,7 +631,7 @@ export function registerSmsDashboardTables(): void {
     if (actor.roleName === 'admin' && actor.permissions?.includes('*')) {
       return { allowed: true, scope: 'global' }
     }
-    if (actor.roleName === 'student') {
+    if (hasSmsRole(actor.roleName, 'student')) {
       const [row] = await db.select({ id: smsStudents.id })
         .from(smsStudents)
         .where(and(
@@ -556,11 +641,11 @@ export function registerSmsDashboardTables(): void {
         .limit(1)
       return { allowed: true, scope: 'own', column: 'studentId', value: row?.id ?? 0 }
     }
-    if (actor.roleName === 'guardian') {
+    if (hasSmsRole(actor.roleName, 'guardian')) {
       const studentIds = await guardianStudentIds(actor as SmsActor)
       return { allowed: true, scope: 'assigned', column: 'studentId', value: studentIds[0] ?? 0, values: studentIds }
     }
-    if (actor.roleName === 'teacher') {
+    if (hasSmsRole(actor.roleName, 'teacher')) {
       const classIds = await assignedClassIds(actor as SmsActor)
       return { allowed: true, scope: 'assigned', column: 'classId', value: classIds[0] ?? 0, values: classIds }
     }
@@ -568,11 +653,11 @@ export function registerSmsDashboardTables(): void {
   })
 
   registerDashboardTable(
-    { meta: studentsMeta, getTable: () => smsStudents },
+    { meta: studentsMeta, getTable: () => smsStudents, searchCondition: studentClassSearchCondition },
     { menuOrder: 90, exposure: 'generic-crud' }
   )
   registerDashboardTable(
-    { meta: classesMeta, getTable: () => smsClasses },
+    { meta: classesMeta, getTable: () => smsClasses, searchCondition: classSearchCondition },
     { menuOrder: 91, exposure: 'generic-crud' }
   )
   registerDashboardTable(
@@ -595,6 +680,9 @@ export function registerSmsDashboardTables(): void {
     { meta: teachersMeta, getTable: () => smsTeachers },
     { menuOrder: 96, exposure: 'generic-crud' }
   )
+  registerDashboardTable({ meta: departmentContactsMeta, getTable: () => smsDepartmentContacts })
+  registerDashboardTable({ meta: studentAwardsMeta, getTable: () => smsStudentAwards, validateWrite: validateAwardStudent })
+  registerDashboardTable({ meta: schoolTrophiesMeta, getTable: () => smsSchoolTrophies })
   registerDashboardTable(
     { meta: enrollmentsMeta, getTable: () => smsEnrollments },
     { menuOrder: 97, exposure: 'generic-crud' }
@@ -986,6 +1074,24 @@ const smsApis: ModuleApiDefinition<SmsActor>[] = [
     schema: isRecord,
     authorize: actor => canConvertApplications(actor),
     handler: (_event, actor, input) => convertApplication(actor, input as Record<string, unknown>)
+  },
+  {
+    id: 'sms.schedules.week',
+    moduleId: 'sms',
+    method: 'GET',
+    path: 'sms/schedules/week',
+    schema: isRecord,
+    authorize: actor => canUseSms(actor, 'read', 'timetable'),
+    handler: (_event, actor, input) => scheduleWeek(actor, isRecord(input) ? input : {})
+  },
+  {
+    id: 'sms.schedules.search',
+    moduleId: 'sms',
+    method: 'GET',
+    path: 'sms/schedules',
+    schema: isRecord,
+    authorize: actor => canUseSms(actor, 'read', 'timetable'),
+    handler: (_event, actor, input) => searchSchedules(actor, isRecord(input) ? input : {})
   },
   {
     id: 'sms.timetable.list',
@@ -1592,41 +1698,67 @@ const smsApis: ModuleApiDefinition<SmsActor>[] = [
 ]
 
 /**
- * Chat table components (`sms.student-table`, `sms.teacher-table`).
+ * Chat components accept only validated filters, never business rows.
  *
- * Props are intentionally limited to a search query and a row limit: the
- * components load rows themselves under the viewer's permissions, so the model
- * can never inject or fabricate business data.
+ * Components fetch their data under the viewer's permissions. Exact IDs retain
+ * the scope of the executed tool when a reply becomes an interactive table.
  */
 export type SmsChatTableProps = { query?: string, limit?: number }
 
-export function isSmsChatTableProps(value: unknown): value is SmsChatTableProps {
-  if (!isRecord(value)) return false
-  if ('rows' in value || 'students' in value || 'teachers' in value) return false
+function hasOnlyProps(value: unknown, keys: string[]): value is Record<string, unknown> {
+  return isRecord(value) && Object.keys(value).every(key => keys.includes(key))
+}
+
+function optionalPositiveIds(value: Record<string, unknown>, keys: string[]): boolean {
+  return keys.every(key => value[key] === undefined
+    || (typeof value[key] === 'number' && Number.isSafeInteger(value[key]) && value[key] > 0))
+}
+
+function validLimit(value: unknown, max = 200): boolean {
+  return value === undefined || (typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= max)
+}
+
+function validTableProps(value: Record<string, unknown>): boolean {
   if (value.query !== undefined && typeof value.query !== 'string') return false
-  if (value.limit !== undefined) {
-    if (typeof value.limit !== 'number' || !Number.isSafeInteger(value.limit)) return false
-    if (value.limit < 1 || value.limit > 200) return false
-  }
-  return true
+  return validLimit(value.limit)
+}
+
+export function isSmsChatTableProps(value: unknown): value is SmsChatTableProps {
+  return hasOnlyProps(value, ['query', 'limit']) && validTableProps(value)
+}
+
+export type SmsStudentTableProps = SmsChatTableProps & { classId?: number, studentId?: number, cursor?: number }
+export function isSmsStudentTableProps(value: unknown): value is SmsStudentTableProps {
+  return hasOnlyProps(value, ['query', 'limit', 'classId', 'studentId', 'cursor'])
+    && validTableProps(value) && optionalPositiveIds(value, ['classId', 'studentId', 'cursor'])
+}
+
+export type SmsTeacherTableProps = SmsChatTableProps & { teacherId?: number, userId?: number }
+export function isSmsTeacherTableProps(value: unknown): value is SmsTeacherTableProps {
+  return hasOnlyProps(value, ['query', 'limit', 'teacherId', 'userId'])
+    && validTableProps(value) && optionalPositiveIds(value, ['teacherId', 'userId'])
+}
+
+export type SmsClassTableProps = SmsChatTableProps & { classId?: number, gradeId?: number, academicYearId?: number }
+export function isSmsClassTableProps(value: unknown): value is SmsClassTableProps {
+  return hasOnlyProps(value, ['query', 'limit', 'classId', 'gradeId', 'academicYearId'])
+    && validTableProps(value) && optionalPositiveIds(value, ['classId', 'gradeId', 'academicYearId'])
 }
 
 export type SmsLeaveTableProps = {
   status?: 'pending' | 'approved' | 'rejected' | 'cancelled'
+  type?: typeof LEAVE_TYPES[number]
+  studentId?: number
   limit?: number
 }
 
 const LEAVE_STATUS_VALUES = ['pending', 'approved', 'rejected', 'cancelled']
 
 export function isSmsLeaveTableProps(value: unknown): value is SmsLeaveTableProps {
-  if (!isRecord(value)) return false
-  if ('rows' in value || 'leaves' in value || 'requests' in value) return false
+  if (!hasOnlyProps(value, ['status', 'type', 'studentId', 'limit'])) return false
   if (value.status !== undefined && !LEAVE_STATUS_VALUES.includes(String(value.status))) return false
-  if (value.limit !== undefined) {
-    if (typeof value.limit !== 'number' || !Number.isSafeInteger(value.limit)) return false
-    if (value.limit < 1 || value.limit > 200) return false
-  }
-  return true
+  if (value.type !== undefined && !(LEAVE_TYPES as readonly unknown[]).includes(value.type)) return false
+  return validLimit(value.limit) && optionalPositiveIds(value, ['studentId'])
 }
 
 export type SmsAttendanceRosterProps = {
@@ -1638,8 +1770,7 @@ export type SmsAttendanceRosterProps = {
 const ATTENDANCE_SESSION_VALUES = ['full_day', 'morning', 'afternoon', 'period']
 
 export function isSmsAttendanceRosterProps(value: unknown): value is SmsAttendanceRosterProps {
-  if (!isRecord(value)) return false
-  if ('rows' in value || 'students' in value) return false
+  if (!hasOnlyProps(value, ['classId', 'date', 'session'])) return false
   if (value.classId !== undefined) {
     if (typeof value.classId !== 'number' || !Number.isSafeInteger(value.classId) || value.classId <= 0) return false
   }
@@ -1653,59 +1784,84 @@ export function isSmsAttendanceRosterProps(value: unknown): value is SmsAttendan
 export type SmsGradeEntrySheetProps = { examId: number }
 
 export function isSmsGradeEntrySheetProps(value: unknown): value is SmsGradeEntrySheetProps {
-  if (!isRecord(value)) return false
-  if ('rows' in value || 'scores' in value || 'students' in value) return false
+  if (!hasOnlyProps(value, ['examId'])) return false
   return typeof value.examId === 'number' && Number.isSafeInteger(value.examId) && value.examId > 0
 }
 
 export type SmsTimetableGridProps = {
   classId?: number
   termId?: number
+  teacherUserId?: number
+  limit?: number
   status?: 'draft' | 'published'
 }
 
 export function isSmsTimetableGridProps(value: unknown): value is SmsTimetableGridProps {
-  if (!isRecord(value)) return false
-  if ('rows' in value || 'entries' in value || 'lessons' in value) return false
-  for (const key of ['classId', 'termId'] as const) {
+  if (!hasOnlyProps(value, ['classId', 'termId', 'teacherUserId', 'status', 'limit'])) return false
+  for (const key of ['classId', 'termId', 'teacherUserId'] as const) {
     const id = value[key]
     if (id !== undefined && (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0)) return false
   }
   if (value.status !== undefined && value.status !== 'draft' && value.status !== 'published') return false
-  return true
+  return validLimit(value.limit, 400)
 }
 
 const smsUi: UiDefinition<unknown, Record<string, unknown>>[] = [
+  {
+    id: 'sms.schedule-result', moduleId: 'sms', label: '校历与课表',
+    description: '按查询范围展示校历或周课表', propsHint: 'kind?, month?, query?, weekday?, date?, offset?',
+    version: '1.0', appsPath: '/sms/schedules',
+    schema: value => hasOnlyProps(value, ['kind', 'month', 'query', 'weekday', 'date', 'offset'])
+      && (value.month === undefined || (value.kind === 'teacher' && ['2026-08', '2026-09'].includes(String(value.month))))
+      && (value.kind === undefined || ['calendar', 'class', 'teacher', 'student', 'room', 'subject', 'previous', 'duty', 'staff', 'allocation', 'archive', 'teaching-days'].includes(String(value.kind)))
+      && (value.query === undefined || (typeof value.query === 'string' && value.query.length <= 160))
+      && (value.date === undefined || (typeof value.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.date)))
+      && (value.weekday === undefined || (typeof value.weekday === 'number' && Number.isInteger(value.weekday) && value.weekday >= 1 && value.weekday <= 5))
+      && (value.offset === undefined || (typeof value.offset === 'number' && Number.isSafeInteger(value.offset) && value.offset >= 0)),
+    render: props => ({ component: 'sms.schedule-result', props })
+  },
   {
     id: 'sms.student-table',
     moduleId: 'sms',
     label: '学生表格',
     description: '学生名单，可打开详情；有更新权限时可编辑',
-    propsHint: 'query?: string, limit?: number',
+    propsHint: 'query?: string, limit?: number, classId?: number, studentId?: number, cursor?: number',
     version: '1.0',
     interactions: { detail: true, edit: { permission: 'sms.students.update' } },
     appsPath: '/dashboard/students',
-    schema: isSmsChatTableProps,
-    render: props => ({ component: 'sms.student-table', props: props as SmsChatTableProps })
+    schema: isSmsStudentTableProps,
+    render: props => ({ component: 'sms.student-table', props: props as SmsStudentTableProps })
   },
   {
     id: 'sms.teacher-table',
     moduleId: 'sms',
     label: '教师表格',
     description: '教师名单，可打开详情；有更新权限时可编辑',
-    propsHint: 'query?: string, limit?: number',
+    propsHint: 'query?: string, limit?: number, teacherId?: number, userId?: number',
     version: '1.0',
     interactions: { detail: true, edit: { permission: 'sms.teachers.update' } },
     appsPath: '/dashboard/teachers',
-    schema: isSmsChatTableProps,
-    render: props => ({ component: 'sms.teacher-table', props: props as SmsChatTableProps })
+    schema: isSmsTeacherTableProps,
+    render: props => ({ component: 'sms.teacher-table', props: props as SmsTeacherTableProps })
+  },
+  {
+    id: 'sms.class-table',
+    moduleId: 'sms',
+    label: '班级表格',
+    description: '班级列表，可查看详情和班级学生；有更新权限时可编辑',
+    propsHint: 'query?: string, classId?: number, gradeId?: number, academicYearId?: number, limit?: number',
+    version: '1.0',
+    interactions: { detail: true, edit: { permission: 'sms.classes.update' } },
+    appsPath: '/sms/classes',
+    schema: isSmsClassTableProps,
+    render: props => ({ component: 'sms.class-table', props: props as SmsClassTableProps })
   },
   {
     id: 'sms.leave-table',
     moduleId: 'sms',
     label: '请假列表',
     description: '请假申请列表，可查看详情；有审批权限时可同意/驳回',
-    propsHint: 'status?: "pending"|"approved"|"rejected"|"cancelled", limit?: number',
+    propsHint: 'status?: "pending"|"approved"|"rejected"|"cancelled", type?: "sick"|"personal"|"other", studentId?: number, limit?: number',
     version: '1.0',
     interactions: { detail: true, edit: { permission: 'sms.leave.approve' } },
     appsPath: '/sms',
@@ -1741,7 +1897,7 @@ const smsUi: UiDefinition<unknown, Record<string, unknown>>[] = [
     moduleId: 'sms',
     label: '课表网格',
     description: '按班级/学期查看课表；有更新权限时可新增课程',
-    propsHint: 'classId?: number, termId?: number, status?: "draft"|"published"',
+    propsHint: 'classId?: number, termId?: number, teacherUserId?: number, status?: "draft"|"published", limit?: number',
     version: '1.0',
     interactions: { detail: true, edit: { permission: 'sms.timetable.update' } },
     appsPath: '/sms',

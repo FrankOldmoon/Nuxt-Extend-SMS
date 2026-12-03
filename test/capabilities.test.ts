@@ -41,6 +41,8 @@ describe('SMS capabilities', () => {
       'sms.attendance.roster',
       'sms.attendance.summary',
       'sms.audit.query',
+      'sms.awards.register',
+      'sms.awards.search',
       'sms.books.create',
       'sms.books.list',
       'sms.classes.list',
@@ -81,6 +83,7 @@ describe('SMS capabilities', () => {
       'sms.reports.export',
       'sms.reports.finance',
       'sms.reports.scores',
+      'sms.schedules.search',
       'sms.scores.import',
       'sms.scores.publish',
       'sms.scores.query',
@@ -102,7 +105,7 @@ describe('SMS capabilities', () => {
 
   it('requires a preview and a form for every write capability', () => {
     const writes = smsCapabilities.filter(capability => capability.operation === 'command')
-    expect(writes).toHaveLength(46)
+    expect(writes).toHaveLength(47)
     for (const capability of writes) {
       expect(capability.preview, capability.id).toBeTypeOf('function')
       expect(capability.riskLevel, capability.id).toMatch(/low|medium|high/)

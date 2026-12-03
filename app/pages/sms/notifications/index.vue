@@ -1,5 +1,12 @@
 <script setup lang="ts">
-definePageMeta({ middleware: 'auth', layout: 'sms' })
+definePageMeta({ middleware: 'auth', layout: 'sms', key: 'sms-notifications' })
+
+const { s, dateLocale } = useSmsLocale()
+const localePath = useLocalePath()
+
+const requestFetch = useRequestFetch()
+const ssrUser = useAuth().user
+const ssrRoute = useRoute()
 
 interface NotificationRow {
   id: number
@@ -18,14 +25,14 @@ interface NotificationResponse {
   unread: number
 }
 
-const LABELS: Record<string, string> = {
-  attendance: '考勤',
-  leave: '请假',
-  finance: '财务',
-  approval: '审批',
-  academic: '教学',
-  system: '系统'
-}
+const LABELS = computed<Record<string, string>>(() => ({
+  attendance: s('考勤'),
+  leave: s('请假'),
+  finance: s('财务'),
+  approval: s('审批'),
+  academic: s('教学'),
+  system: s('系统')
+}))
 
 const CATEGORY_COLORS: Record<string, 'primary' | 'success' | 'warning' | 'error' | 'neutral'> = {
   attendance: 'warning',
@@ -36,7 +43,7 @@ const CATEGORY_COLORS: Record<string, 'primary' | 'success' | 'warning' | 'error
   system: 'neutral'
 }
 
-useHead({ title: 'SMS 通知中心' })
+useHead(() => ({ title: s('SMS 通知中心') }))
 
 const PAGE_SIZE = 50
 const status = ref<'unread' | 'all' | 'ack'>('unread')
@@ -50,8 +57,8 @@ const initialized = ref(false)
 const error = ref('')
 
 const categoryOptions = computed(() => [
-  { label: '全部分类', value: 'all' },
-  ...Object.entries(LABELS).map(([value, label]) => ({ label, value }))
+  { label: s('全部分类'), value: 'all' },
+  ...Object.entries(LABELS.value).map(([value, label]) => ({ label, value }))
 ])
 
 async function load(reset = false): Promise<void> {
@@ -63,7 +70,7 @@ async function load(reset = false): Promise<void> {
       cursor.value = null
       rows.value = []
     }
-    const response = await $fetch<NotificationResponse>('/api/modules/sms/notifications', {
+    const response = await requestFetch<NotificationResponse>('/api/modules/sms/notifications', {
       query: {
         status: status.value === 'unread' ? 'unread' : 'all',
         ack: status.value === 'ack' ? 'pending' : undefined,
@@ -77,7 +84,7 @@ async function load(reset = false): Promise<void> {
     cursor.value = response.rows.length > 0 ? response.rows[response.rows.length - 1]!.id : null
     hasMore.value = response.rows.length === PAGE_SIZE
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '通知加载失败'
+    error.value = err instanceof Error ? err.message : s('通知加载失败')
   } finally {
     loading.value = false
     initialized.value = true
@@ -86,16 +93,16 @@ async function load(reset = false): Promise<void> {
 
 async function markAllRead(): Promise<void> {
   try {
-    await $fetch('/api/modules/sms/notifications/read', { method: 'POST', body: {} })
+    await requestFetch('/api/modules/sms/notifications/read', { method: 'POST', body: {} })
     await load(true)
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '操作失败'
+    error.value = err instanceof Error ? err.message : s('操作失败')
   }
 }
 
 async function acknowledge(row: NotificationRow): Promise<void> {
   try {
-    const response = await $fetch<{ acknowledgedAt: string }>('/api/modules/sms/notifications/ack', {
+    const response = await requestFetch<{ acknowledgedAt: string }>('/api/modules/sms/notifications/ack', {
       method: 'POST',
       body: { notificationId: row.id }
     })
@@ -103,14 +110,14 @@ async function acknowledge(row: NotificationRow): Promise<void> {
     row.acknowledgedAt = response.acknowledgedAt
     if (status.value === 'ack') await load(true)
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '签收失败'
+    error.value = err instanceof Error ? err.message : s('签收失败')
   }
 }
 
 async function open(row: NotificationRow): Promise<void> {
   if (row.status === 'unread') {
     try {
-      await $fetch('/api/modules/sms/notifications/read', {
+      await requestFetch('/api/modules/sms/notifications/read', {
         method: 'POST',
         body: { notificationId: row.id }
       })
@@ -121,13 +128,35 @@ async function open(row: NotificationRow): Promise<void> {
     }
   }
   if (row.link && row.link.startsWith('/') && !row.link.startsWith('//')) {
-    void navigateTo(row.link)
+    void navigateTo(localePath(row.link))
   }
 }
 
-watch([status, category], () => void load(true))
+// Serialize the complete first view so hydration reuses the server response.
+const { data: initialState } = await useAsyncData(
+  `sms:page:notifications/index:${ssrUser.value?.id ?? 'anonymous'}:${ssrRoute.path}:${JSON.stringify(ssrRoute.query)}`,
+  async () => {
+    await load(true)
+    return {
+      rows: rows.value,
+      unread: unread.value,
+      cursor: cursor.value,
+      hasMore: hasMore.value,
+      initialized: initialized.value,
+      error: error.value
+    }
+  }
+)
+if (initialState.value) {
+  rows.value = initialState.value.rows
+  unread.value = initialState.value.unread
+  cursor.value = initialState.value.cursor
+  hasMore.value = initialState.value.hasMore
+  initialized.value = initialState.value.initialized
+  error.value = initialState.value.error
+}
 
-onMounted(() => void load(true))
+watch([status, category], () => void load(true))
 </script>
 
 <template>
@@ -136,10 +165,10 @@ onMounted(() => void load(true))
       <header class="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 class="text-lg font-semibold text-highlighted">
-            通知中心
+            {{ s('通知中心') }}
           </h1>
           <p class="mt-1 text-xs text-muted">
-            未读 {{ unread }} 条；静音分类请到通知偏好设置。
+            {{ s('未读 {p0} 条；静音分类请到通知偏好设置。', { p0: unread }) }}
           </p>
         </div>
         <div class="flex items-center gap-2">
@@ -150,15 +179,15 @@ onMounted(() => void load(true))
             :disabled="unread === 0"
             @click="markAllRead()"
           >
-            全部已读
+            {{ s('全部已读') }}
           </UButton>
           <UButton
             size="xs"
             variant="ghost"
             icon="i-lucide-settings"
-            to="/sms/notifications/preferences"
+            :to="localePath('/sms/notifications/preferences')"
           >
-            偏好
+            {{ s('偏好') }}
           </UButton>
           <UButton
             size="xs"
@@ -167,7 +196,7 @@ onMounted(() => void load(true))
             :loading="loading"
             @click="load(true)"
           >
-            刷新
+            {{ s('刷新') }}
           </UButton>
         </div>
       </header>
@@ -178,21 +207,21 @@ onMounted(() => void load(true))
           :variant="status === 'unread' ? 'solid' : 'soft'"
           @click="status = 'unread'"
         >
-          未读
+          {{ s('未读') }}
         </UButton>
         <UButton
           size="xs"
           :variant="status === 'all' ? 'solid' : 'soft'"
           @click="status = 'all'"
         >
-          全部
+          {{ s('全部') }}
         </UButton>
         <UButton
           size="xs"
           :variant="status === 'ack' ? 'solid' : 'soft'"
           @click="status = 'ack'"
         >
-          待签收
+          {{ s('待签收') }}
         </UButton>
         <USelect
           v-model="category"
@@ -224,7 +253,7 @@ onMounted(() => void load(true))
         v-else-if="rows.length === 0"
         class="rounded-xl border border-default bg-default p-6 text-center text-sm text-muted"
       >
-        暂无通知
+        {{ s('暂无通知') }}
       </p>
 
       <ul
@@ -256,7 +285,7 @@ onMounted(() => void load(true))
                 variant="soft"
                 size="sm"
               >
-                待签收
+                {{ s('待签收') }}
               </UBadge>
               <UBadge
                 v-else-if="row.acknowledgedAt"
@@ -264,12 +293,12 @@ onMounted(() => void load(true))
                 variant="soft"
                 size="sm"
               >
-                已签收
+                {{ s('已签收') }}
               </UBadge>
               <span
                 v-if="row.status === 'unread'"
                 class="size-2 rounded-full bg-primary"
-                aria-label="未读"
+                :aria-label="s('未读')"
               />
               <UButton
                 v-if="row.requiresAck && !row.acknowledgedAt"
@@ -279,13 +308,13 @@ onMounted(() => void load(true))
                 class="ml-auto"
                 @click.stop="acknowledge(row)"
               >
-                确认签收
+                {{ s('确认签收') }}
               </UButton>
               <span
                 :class="row.requiresAck && !row.acknowledgedAt ? '' : 'ml-auto'"
                 class="text-[11px] text-muted"
               >
-                {{ new Date(row.createdAt).toLocaleString() }}
+                {{ new Date(row.createdAt).toLocaleString(dateLocale, { timeZone: 'Asia/Shanghai', hour12: false }) }}
               </span>
             </div>
             <p
@@ -314,7 +343,7 @@ onMounted(() => void load(true))
           :loading="loading"
           @click="load(false)"
         >
-          加载更多
+          {{ s('加载更多') }}
         </UButton>
       </div>
     </div>

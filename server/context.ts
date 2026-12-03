@@ -1,12 +1,15 @@
 import { ModuleForbiddenError, permMatches, type TableAction } from '../../../server/sdk'
 
 export interface SmsActor {
+  confirmedDraft?: { event: import('h3').H3Event, id: number }
   userId: number
   roleName?: string | null
   permissions?: readonly string[] | null
   organizationId?: number | null
   tenantId?: number | null
 }
+
+export { hasSmsRole } from '../shared/role'
 
 export function isSmsAdmin(actor: SmsActor): boolean {
   return actor.roleName === 'admin' && !!actor.permissions?.includes('*')

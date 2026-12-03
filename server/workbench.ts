@@ -16,7 +16,7 @@ import {
   smsRefunds,
   smsStudents
 } from './database/schema'
-import { canUseSms, type SmsActor } from './context'
+import { hasSmsRole, canUseSms, type SmsActor } from './context'
 import { canApproveLeave, hasSchoolWideLeave, listLeaveRequests } from './leave'
 import { hasSchoolWideAttendance, scopedClassIds } from './attendance'
 import { canApproveRefund } from './finance'
@@ -96,7 +96,7 @@ async function overdueApprovalCount(actor: SmsActor, organizationId: number): Pr
 
 /** 未结清账单（未缴 + 部分缴）。学生/家长的范围由 finance 服务负责，这里只对职工展示全校计数。 */
 async function unpaidInvoiceCount(actor: SmsActor, organizationId: number): Promise<number> {
-  if (actor.roleName === 'student' || actor.roleName === 'guardian') return 0
+  if (hasSmsRole(actor.roleName, 'student') || hasSmsRole(actor.roleName, 'guardian')) return 0
   const [row] = await db.select({ value: sql<number>`count(*)::int` })
     .from(smsInvoices)
     .where(and(
